@@ -1,4 +1,4 @@
-// HP 9000 family Ethernet bridge (the 715's 82596, the 385's LANCE): frames cross a DDR3 mailbox of 64-bit little-endian words.
+// HP 9000 family Ethernet bridge (the 715's 82596, the 385's and 425's LANCE): frames cross a DDR3 mailbox of 64-bit little-endian words.
 
 #include <stdio.h>
 #include <string.h>
@@ -36,7 +36,7 @@ extern void ethernet_offload_on(const char *iface);
 #define SB_TX_RING    8
 
 #define SB_MAGIC_715  0x4850455448303031ULL   // HPETH001 (HP9K715)
-#define SB_MAGIC_385  0x4833455448303031ULL   // H3ETH001 (HP9K385)
+#define SB_MAGIC_385  0x4833455448303031ULL   // H3ETH001 (HP9K385; HP9K425 runs the same 98643A/LANCE wire)
 
 static uint32_t rx_ring_slots(uint64_t magic)
 {
