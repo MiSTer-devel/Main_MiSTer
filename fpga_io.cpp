@@ -503,7 +503,20 @@ int fpga_load_rbf(const char *name, const char *cfg, const char *xml)
 	}
 	close(rbf);
 
-	app_restart(!strcasecmp(name, "menu.rbf") ? "menu.rbf" : path, xml);
+	if (!strcasecmp(name, "menu.rbf")) app_restart("menu.rbf");
+	else
+	{
+		char* buf = (char *)malloc(1024 * 3);
+		if (buf)
+		{
+			sprintf(buf, "%s\n%s\n", path, xml ? xml : "");
+			FileSaveConfig("core.txt", buf, strlen(buf));
+			free(buf);
+		}
+
+		app_restart(path, xml);
+	}
+
 	return ret;
 }
 
