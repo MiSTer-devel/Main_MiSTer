@@ -5,6 +5,7 @@ static int pending_code = FOLDER_NONE;
 static int core_active = 0;
 static int core_slot = 0;
 static int last_counter = -1;
+static int probes_left = FOLDER_PROBES;
 
 int folder_step(const std::vector<std::string> &list, int current, int code, unsigned rnd)
 {
@@ -63,6 +64,19 @@ int folder_poll(uint16_t reply, uint16_t (*next_word)(void))
 	return 1;
 }
 
+void folder_probe_arm()
+{
+	probes_left = FOLDER_PROBES;
+}
+
+int folder_should_poll()
+{
+	if (core_active) return 1;
+	if (probes_left <= 0) return 0;
+	probes_left--;
+	return 1;
+}
+
 int folder_request_take()
 {
 	int code = pending_code;
@@ -86,4 +100,5 @@ void folder_reset()
 	core_active = 0;
 	core_slot = 0;
 	last_counter = -1;
+	probes_left = FOLDER_PROBES;
 }

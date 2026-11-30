@@ -35,12 +35,25 @@ int folder_find(const std::vector<std::string> &list, const char *name);
 // counter twice gives one request. Returns 1 if the core answered at all.
 int folder_poll(uint16_t reply, uint16_t (*next_word)(void));
 
+// Polling is gated, so a core that does not use the channel costs nothing in
+// the main loop: after a new core and after every file sent to the core, Main
+// asks up to FOLDER_PROBES times (one poll per 20 ms, about half a second, long
+// enough for a core to leave its reset after a download). As soon as one reply
+// carries the marker, it keeps polling until the next core; otherwise it stops.
+#define FOLDER_PROBES 25
+
+// Start a new probe window (called for every file sent to the core).
+void folder_probe_arm();
+
+// 1 if the next poll should be sent (counts down the probe window), else 0.
+int folder_should_poll();
+
 // One pending request, kept until the OSD is closed. A newer one replaces it.
 int folder_request_take();
 int folder_slot();
 int folder_core_active();
 
-// Forget everything (new core).
+// Forget everything (new core) and start a probe window.
 void folder_reset();
 
 #endif

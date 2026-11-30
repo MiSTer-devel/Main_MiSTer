@@ -2836,7 +2836,8 @@ static void check_status_change()
 }
 
 // A core that answers UIO_GET_FILEREQ asks for another file in the folder of a
-// loaded one; HandleUI() runs the request when the OSD is closed.
+// loaded one; HandleUI() runs the request when the OSD is closed. Cores that do
+// not answer are only probed briefly after a load (see folder_should_poll()).
 static uint16_t file_request_word()
 {
 	return spi_w(0);
@@ -2847,6 +2848,7 @@ static void check_file_request()
 	static unsigned long poll_timer = 0;
 	if (poll_timer && !CheckTimer(poll_timer)) return;
 	poll_timer = GetTimer(20);
+	if (!folder_should_poll()) return;
 
 	folder_poll(spi_uio_cmd_cont(UIO_GET_FILEREQ), file_request_word);
 	DisableIO();
@@ -2925,6 +2927,7 @@ int user_io_file_tx(const char* name, unsigned char index, char opensave, char m
 
 	last_tx_idx = index & 0x3F;
 	if (last_tx_idx < 16) snprintf(last_tx_name[last_tx_idx], sizeof(last_tx_name[0]), "%s", name);
+	folder_probe_arm();
 
 	uint32_t bytes2send = f.size;
 
