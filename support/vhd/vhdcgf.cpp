@@ -55,6 +55,7 @@ static int cfg_getline(char* line)
 		if (i >= (CFG_LINE_SIZE - 1)) ignore = 1;
 
 		if (CHAR_IS_LINEEND(c)) break;
+		if (c == '=') c = ' ';   // "name=value" reads as "name value", like "name = value"
 		if ((std::isspace(c) || std::isalnum(c)) && !ignore && !skip) line[i++] = c;
 	}
 	line[i] = 0;
