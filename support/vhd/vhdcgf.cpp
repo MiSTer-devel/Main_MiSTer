@@ -227,8 +227,15 @@ vhd_error parse_vhd_config(drive_t *drive)
 
 	// find the length of the name before the extension
 	size_t name_len = ext - name;
+	// a name too long for the buffer is refused, not overflowed; the composed name is terminated
+	if (name_len + sizeof(".cfg") > sizeof(cfg_name))
+	{
+		printf("VHD CFG: %s: name too long for a .cfg\n", name);
+		return VHD_NO_CONFIG;
+	}
 	strncpy(cfg_name, name, name_len);
 	strncpy(cfg_name+name_len, ".cfg", 4);
+	cfg_name[name_len + 4] = 0;
 
 	vhd_error result = cfg_parse(cfg_name, vhd_vars, sizeof(vhd_vars)/sizeof(vhd_var_t));
 	if (result == VHD_NOERROR)
