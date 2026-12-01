@@ -428,6 +428,9 @@ int fpga_load_rbf(const char *name, const char *cfg, const char *xml)
 	OsdDisable();
 	static char path[1024];
 	int ret = 0;
+	static const char *menu = "menu.rbf";
+
+	if (!name) name = menu;
 
 	if(cfg)
 	{
@@ -440,7 +443,7 @@ int fpga_load_rbf(const char *name, const char *cfg, const char *xml)
 	printf("Loading RBF: %s\n", name);
 
 	if(name[0] == '/') strcpy(path, name);
-	else sprintf(path, "%s/%s", !strcasecmp(name, "menu.rbf") ? getStorageDir(0) : getRootDir(), name);
+	else sprintf(path, "%s/%s", !strcasecmp(name, menu) ? getStorageDir(0) : getRootDir(), name);
 
 	int rbf = open(path, O_RDONLY);
 	if (rbf < 0)
@@ -503,7 +506,7 @@ int fpga_load_rbf(const char *name, const char *cfg, const char *xml)
 	}
 	close(rbf);
 
-	if (!strcasecmp(name, "menu.rbf")) app_restart("menu.rbf");
+	if (!strcasecmp(name, menu)) app_restart(menu);
 	else
 	{
 		char* buf = (char *)malloc(1024 * 3);

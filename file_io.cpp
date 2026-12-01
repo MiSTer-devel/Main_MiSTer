@@ -1194,7 +1194,7 @@ void setStorage(int dev)
 {
 	device = 0;
 	FileSave(CONFIG_DIR"/device.bin", &dev, sizeof(int));
-	fpga_load_rbf("menu.rbf");
+	fpga_load_rbf(0);
 }
 
 static int orig_device = 0;

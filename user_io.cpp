@@ -3124,22 +3124,12 @@ void user_io_set_kbd_reset(int reset)
 
 void user_io_set_ini(int ini_num)
 {
-	const char *name = rbf_path;
-	const char *xml = strcasecmp(rbf_path, core_path) ? core_path : NULL;
-
-	if (!name[0])
-	{
-		name = "menu.rbf";
-		xml = NULL;
-	}
-
 	if (FileExists(cfg_get_name(ini_num)))
 	{
 		altcfg(ini_num);
-		fpga_load_rbf(name, NULL, xml);
+		fpga_load_rbf((is_menu() || !rbf_path[0]) ? NULL : rbf_path, NULL, strcasecmp(rbf_path, core_path) ? core_path : NULL);
 	}
 }
-
 
 static uint32_t diskled_timer = 0;
 static uint32_t diskled_is_on = 0;
@@ -3745,10 +3735,7 @@ void user_io_poll()
 		reset_timer = GetTimer(1000);
 	}
 
-	if (!coldreset_req && prev_coldreset_req)
-	{
-		fpga_load_rbf("menu.rbf");
-	}
+	if (!coldreset_req && prev_coldreset_req) fpga_load_rbf(0);
 
 	prev_coldreset_req = coldreset_req;
 	if (reset_timer && CheckTimer(reset_timer))
