@@ -1472,6 +1472,8 @@ static int scan_mgl(XMLEvent evt, const XMLNode* node, SXML_CHAR* text, const in
 mgl_struct* mgl_parse(const char *xml)
 {
 	memset(&mgl, 0, sizeof(mgl));
+	// "no submenu yet" is -1 (menu.cpp tests submenu < 0); a zeroed item would act on menu entry 0
+	for (unsigned i = 0; i < sizeof(mgl.item) / sizeof(mgl.item[0]); i++) mgl.item[i].submenu = -1;
 	mgl_from_mra = (isXmlName(xml) == 1);
 	mgl.from_mra = mgl_from_mra;
 
