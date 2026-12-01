@@ -205,6 +205,7 @@ vhd_error parse_vhd_config(drive_t *drive)
 		uint8_t heads;
 		uint16_t cylinders;
 	} parsed_values;
+	memset(&parsed_values, 0, sizeof(parsed_values));   // a value the .cfg leaves out (cylinders is optional) reads 0
 
 	// vhd_var_t defines the possible values that can be specified for a given image.
 	// If this file exists, both `sectors` and `heads` must be defined for it to parse
