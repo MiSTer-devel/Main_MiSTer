@@ -415,7 +415,10 @@ static void fill_fake_rdb(drive_t *drive, uint32_t sector, int cnt, uint8_t *buf
 			rdb->rdb_CylBlocks = rdb->rdb_Heads * rdb->rdb_Sectors;
 			rdb->rdb_AutoParkSeconds = 0;
 			rdb->rdb_HighRDSKBlock = 1;
-			strcpy(rdb->rdb_DiskVendor, "DON'T   REPARTITION!    0.00");
+			// field by field: one strcpy of the 28 chars into rdb_DiskVendor[8] overruns the array
+			memcpy(rdb->rdb_DiskVendor, "DON'T   ", 8);
+			memcpy(rdb->rdb_DiskProduct, "REPARTITION!    ", 16);
+			memcpy(rdb->rdb_DiskRevision, "0.00", 4);
 			uint32_t *p = (uint32_t*)buff;
 			for (int i = 0; i < 40; i++) p[i] = SWAP(p[i]);
 		}
