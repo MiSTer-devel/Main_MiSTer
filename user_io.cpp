@@ -1311,21 +1311,8 @@ void user_io_init(const char *path, const char *xml)
 	// we need to set the directory to where the XML file (MRA) is
 	// not the RBF. The RBF will be in arcade, which the user shouldn't
 	// browse
-	FILE *f = fopen(getFullPath("config/core.txt"), "r");
-	if (f)
-	{
-		fgets(rbf_path, sizeof(rbf_path), f);
-		if (rbf_path[0]) rbf_path[strlen(rbf_path) - 1] = 0;
-
-		fgets(core_path, sizeof(core_path), f);
-		if (core_path[0]) core_path[strlen(core_path) - 1] = 0;
-		if (!strlen(core_path)) strcpy(core_path, rbf_path);
-
-		fclose(f);
-	}
-
-	//strcpy(core_path, xml ? xml : path);
-	//strcpy(rbf_path, path);
+	strcpy(core_path, xml ? xml : path);
+	strcpy(rbf_path, path);
 
 	memset(sd_image, 0, sizeof(sd_image));
 
@@ -1383,6 +1370,24 @@ void user_io_init(const char *path, const char *xml)
 		int ret = system(str);
 		if (!(ret & 0xFF) && ret) break;
 		sleep(1);
+	}
+
+	if (cfg.remember_last_core)
+	{
+		FILE *f = fopen(getFullPath("config/core.txt"), "r");
+		if (f)
+		{
+			rbf_path[0] = 0;
+			fgets(rbf_path, sizeof(rbf_path), f);
+			if (rbf_path[0]) rbf_path[strlen(rbf_path) - 1] = 0;
+
+			core_path[0] = 0;
+			fgets(core_path, sizeof(core_path), f);
+			if (core_path[0]) core_path[strlen(core_path) - 1] = 0;
+			if (!strlen(core_path)) strcpy(core_path, rbf_path);
+
+			fclose(f);
+		}
 	}
 
 	const char *main = getFullPath(cfg.main);
