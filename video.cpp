@@ -1585,7 +1585,7 @@ static void hdmi_config_init()
 								// Bar Info [3:2] b00 Bars invalid. b01 Bars vertical. b10 Bars horizontal. b11 Bars both.
 								// Scan Info [1:0] b00 (No data). b01 TV. b10 PC. b11 None.
 
-		0x56, (uint8_t)( 0b00001000 | (cfg.hdr ? 0xb11000000 : 0)),		// [5:4] Picture Aspect Ratio
+		0x56, (uint8_t)( 0b00001000 | (cfg.hdr ? 0b11000000 : 0)),		// [7:6] Colorimetry (b11 = Extended, see 0x57 [6:4]). [5:4] Picture Aspect Ratio
 								// [3:0] Active Portion Aspect Ratio b1000 = Same as Picture Aspect Ratio
 
 		0x57, (uint8_t)((cfg.hdmi_game_mode ? 0x80 : 0x00)		// [7] IT Content. 0 - No. 1 - Yes (type set in register 0x59).
@@ -1670,6 +1670,7 @@ static void hdmi_config_set_hdr()
 		0x1a,
 		0x00, // Checksum, calculate later
 		(cfg.hdr == 1 ? uint8_t(0x03) : uint8_t(0x02)),
+		0x00, // Static_Metadata_Descriptor_ID: Static Metadata Type 1
 		0x48,
 		0x8a,
 		0x08,
@@ -1686,7 +1687,6 @@ static void hdmi_config_set_hdr()
 		0x3d,
 		0x42,
 		0x40,
-		0x00,
 		maxNitsLSB,
 		maxNitsMSB,
 		0x01,
