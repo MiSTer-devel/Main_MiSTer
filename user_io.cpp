@@ -1400,6 +1400,7 @@ void user_io_init(const char *path, const char *xml)
 	uint8_t hotswap[4] = {};
 	ide_reset(hotswap);
 
+	if (is_msx()) msx_init();
 	parse_config();
 	if (!xml && defmra[0] && FileExists(defmra))
 	{

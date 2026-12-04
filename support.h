@@ -79,6 +79,9 @@
 // PCECD  support
 #include "support/pcecd/pcecd.h"
 
+// MSX support
+#include "support/msx/msx.h"
+
 // PSX support
 #include "support/psx/psx.h"
 
