@@ -210,7 +210,7 @@ static int rpc_write(uint32_t ga, const uint8_t *src, uint32_t len)
 static int gw_read_words(uint32_t ga, uint16_t *v, int n, int stride)
 {
 	uint8_t b[64 * 4];
-	if (n <= 0 || n > 64) return -1;
+	if (n <= 0 || n > 64 || (stride != 2 && stride != 4)) return -1;
 	if (rpc_read(ga, b, (uint32_t)n * stride)) return -1;
 	for (int i = 0; i < n; i++)
 	{
@@ -223,7 +223,7 @@ static int gw_read_words(uint32_t ga, uint16_t *v, int n, int stride)
 static int gw_write_words(uint32_t ga, const uint16_t *v, int n, int stride)
 {
 	uint8_t b[64 * 4];
-	if (n <= 0 || n > 64) return -1;
+	if (n <= 0 || n > 64 || (stride != 2 && stride != 4)) return -1;
 	memset(b, 0, (size_t)n * stride);
 	for (int i = 0; i < n; i++)
 	{
