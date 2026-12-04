@@ -1,4 +1,4 @@
-// Sun hard disk write buffer: each O_SYNC write costs ~4 ms, so sectors are gathered into runs.
+// Sun hard disk write buffer: with disk_sync enabled, each O_SYNC write costs ~4 ms.
 
 #include <stdint.h>
 #include <stdio.h>
@@ -57,7 +57,7 @@ static void flush_run(int disk, run *r)
 	else
 	{
 		// slot was remounted: write to the previous image
-		int fd = open(s->path, O_WRONLY | O_SYNC | O_CLOEXEC);
+		int fd = open(s->path, O_WRONLY | FileGetSyncFlag() | O_CLOEXEC);
 		ok = fd >= 0 && pwrite64(fd, r->data, len, r->off) == (ssize_t)len;
 		if (fd >= 0) close(fd);
 	}

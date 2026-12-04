@@ -486,7 +486,7 @@ static int fd_load(fd_image *fd, const char *filename)
 {
 	fd_unload(fd);
 	fd->wp = !FileCanWrite(filename);
-	if (!FileOpenEx(&fd->f, filename, fd->wp ? O_RDONLY : (O_RDWR | O_SYNC))) return 0;
+	if (!FileOpenEx(&fd->f, filename, fd->wp ? O_RDONLY : (O_RDWR | FileGetSyncFlag()))) return 0;
 
 	const char *ext = strrchr(filename, '.');
 	int d88 = ext && (!strcasecmp(ext, ".d88") || !strcasecmp(ext, ".d77"));
@@ -949,7 +949,7 @@ static void card_blank_read(uint8_t *buf, uint32_t lba, int sz)
 
 static void card_create(fileTYPE *img, const uint8_t *buf, uint32_t lba, int sz)
 {
-	if (FileSave(img->path, card_blank.data(), card_blank.size()) && FileOpenEx(img, img->path, O_RDWR | O_SYNC))
+	if (FileSave(img->path, card_blank.data(), card_blank.size()) && FileOpenEx(img, img->path, O_RDWR | FileGetSyncFlag()))
 	{
 		FileSeek(img, (__off64_t)lba * 512, SEEK_SET);
 		FileWriteAdv(img, (void *)buf, sz);

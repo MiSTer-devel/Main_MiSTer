@@ -11,6 +11,9 @@
 #include <string>
 #include <sstream>
 #include <sys/stat.h>
+#include <unistd.h>
+#include <errno.h>
+#include <pthread.h>
 
 #include "support/x86/x86.h"
 #include "support/vhd/vhdcfg.h"
@@ -77,6 +80,7 @@ void ide_recvbuf(ide_config *ide, uint16_t reg, uint32_t length, uint16_t *data)
 }
 
 const uint32_t ide_io_max_size = 32;
+#define IDE_CMD_MAX_SECTORS 256
 uint8_t ide_buf[ide_io_max_size * 512];
 
 ide_config ide_inst[2] = {};
@@ -91,11 +95,92 @@ uint16_t ide_check()
 	return res;
 }
 
-static uint8_t ide_rd_buf[2][ide_io_max_size * 512];
+static uint8_t ide_rd_buf[2][2][IDE_CMD_MAX_SECTORS * 512];
+static uint8_t ide_wr_buf[2][IDE_CMD_MAX_SECTORS * 512];
+static uint8_t ide_rd_active[2] = {};
+static uint32_t ide_rd_active_offset[2] = {};
+
+enum ide_io_job_type
+{
+	IDE_IO_JOB_NONE,
+	IDE_IO_JOB_WRITE,
+	IDE_IO_JOB_READ
+};
+
+struct ide_io_worker
+{
+	pthread_t thread;
+	pthread_mutex_t mutex;
+	pthread_cond_t cond;
+	fileTYPE *file;
+	uint8_t *buffer;
+	int fd;
+	uint64_t offset;
+	uint32_t length;
+	uint32_t read_lba;
+	uint32_t read_sectors;
+	ide_io_job_type job_type;
+	uint8_t buffer_slot;
+	int saved_errno;
+	uint8_t index;
+	bool started;
+	bool pending;
+	bool completed;
+	bool error;
+	bool quit;
+};
+
+static ide_io_worker ide_io_workers[2] = {};
+
+struct ide_read_cache
+{
+	fileTYPE *file;
+	uint32_t lba;
+	uint32_t sectors;
+	uint8_t slot;
+	uint32_t offset;
+	int saved_errno;
+	bool valid;
+	bool error;
+};
+
+static ide_read_cache ide_read_cache_data[2] = {};
+
+static inline uint8_t ide_channel(ide_config *ide)
+{
+	return (ide == &ide_inst[1]) ? 1 : 0;
+}
 
 static inline uint8_t *ide_xfer_buf(ide_config *ide)
 {
-	return ide_rd_buf[(ide == &ide_inst[1]) ? 1 : 0];
+	uint8_t channel = ide_channel(ide);
+	return ide_rd_buf[channel][ide_rd_active[channel]] + (size_t)ide_rd_active_offset[channel] * 512;
+}
+
+static inline uint8_t *ide_write_buf(ide_config *ide)
+{
+	return ide_wr_buf[ide_channel(ide)];
+}
+
+static int ide_flush_write(ide_config *ide);
+static int ide_wait_io_job(ide_config *ide);
+static int ide_drain_write(ide_config *ide);
+static void ide_invalidate_read_cache(ide_config *ide);
+
+static void ide_flush_image(fileTYPE *file)
+{
+	if (!file) return;
+	for (int i = 0; i < 2; i++)
+	{
+		for (int j = 0; j < 2; j++)
+		{
+			if (ide_inst[i].drive[j].f == file)
+			{
+				ide_drain_write(&ide_inst[i]);
+				ide_invalidate_read_cache(&ide_inst[i]);
+			}
+		}
+	}
 }
 
 static uint64_t ide_time_us()
@@ -137,6 +222,7 @@ static uint16_t ide_wait_req(ide_config *ide)
 
 int ide_img_mount(fileTYPE *f, const char *name, int rw)
 {
+	ide_flush_image(f);
 	FileClose(f);
 	int writable = 0, ret = 0;
 
@@ -150,7 +236,7 @@ int ide_img_mount(fileTYPE *f, const char *name, int rw)
 		}
 		else {
 			writable = rw && FileCanWrite(name);
-			ret = FileOpenEx(f, name, writable ? (O_RDWR | O_SYNC) : O_RDONLY);
+			ret = FileOpenEx(f, name, writable ? (O_RDWR | FileGetSyncFlag()) : O_RDONLY);
 			if (!ret) printf("Failed to open file %s\n", name);
 			else strcpy(f->path, name);
 		}
@@ -376,7 +462,7 @@ static void fill_fake_rdb(drive_t *drive, uint32_t sector, int cnt, uint8_t *buf
 	printf("fill_fake_rdb(%u,%d)\n", sector, cnt);
 
 	uint8_t *buff = buf;
-	memset(buf, 0, ide_io_max_size * 512);
+	memset(buf, 0, (size_t)cnt * 512);
 
 	while (cnt)
 	{
@@ -468,6 +554,9 @@ void ide_img_set(uint32_t drvnum, fileTYPE *f, int cd, int sectors, int heads, i
 	int port = (drvnum >> 1);
 
 	drive_t *drive = &ide_inst[port].drive[drv];
+	ide_drain_write(&ide_inst[port]);
+	ide_inst[port].xfer_write_error = 0;
+	ide_invalidate_read_cache(&ide_inst[port]);
 
 	ide_inst[port].base = port ? IDE1_BASE : IDE0_BASE;
 	ide_inst[port].drive[drv].drvnum = drvnum;
@@ -803,24 +892,365 @@ inline uint16_t get_cnt(ide_config *ide)
 	return cnt;
 }
 
-inline int readhdd(drive_t *drive, uint32_t lba, int cnt, uint8_t *buf)
+static int ide_pread_fd(int fd, uint8_t *buf, size_t length, uint64_t offset)
 {
-	if (lba < drive->offset)
+	if (fd < 0) return 0;
+	(void)posix_fadvise(fd, offset, length, POSIX_FADV_SEQUENTIAL);
+
+	size_t done = 0;
+	while (done < length)
 	{
-		if (!drive->type) fill_fake_rdb(drive, lba, cnt, buf);
-		else memset(buf, 0, ide_io_max_size * 512);
+		ssize_t got = pread64(fd, buf + done, length - done, offset + done);
+		if (got < 0 && errno == EINTR) continue;
+		if (got <= 0)
+		{
+			if (got < 0) printf("IDE read failed at %llu (%s)\n", (unsigned long long)(offset + done), strerror(errno));
+			return 0;
+		}
+		done += got;
+	}
+	return 1;
+}
+
+static int ide_pread(fileTYPE *file, uint8_t *buf, size_t length, uint64_t offset)
+{
+	if (file && file->zip)
+		return FileSeek(file, offset, SEEK_SET) && FileReadAdv(file, buf, length) == (int)length;
+
+	int fd = file && file->filp ? fileno(file->filp) : -1;
+	if (!ide_pread_fd(fd, buf, length, offset)) return 0;
+	file->offset = offset + length;
+	return 1;
+}
+
+static int ide_pwrite_fd(int fd, const uint8_t *buf, size_t length, uint64_t offset)
+{
+	if (fd < 0) return 0;
+
+	size_t done = 0;
+	while (done < length)
+	{
+		ssize_t put = pwrite64(fd, buf + done, length - done, offset + done);
+		if (put < 0 && errno == EINTR) continue;
+		if (put <= 0) return 0;
+		done += put;
+	}
+	return 1;
+}
+
+static int ide_pwrite(fileTYPE *file, const uint8_t *buf, size_t length, uint64_t offset)
+{
+	int fd = file && file->filp ? fileno(file->filp) : -1;
+	if (!ide_pwrite_fd(fd, buf, length, offset)) return 0;
+	file->offset = offset + length;
+	if (file->offset > file->size) file->size = file->offset;
+	return 1;
+}
+
+static inline ide_io_worker *ide_io_worker_for(ide_config *ide)
+{
+	return &ide_io_workers[ide_channel(ide)];
+}
+
+static void *ide_io_worker_main(void *arg)
+{
+	ide_io_worker *worker = (ide_io_worker *)arg;
+
+	pthread_mutex_lock(&worker->mutex);
+	for (;;)
+	{
+		while (!worker->pending && !worker->quit)
+			pthread_cond_wait(&worker->cond, &worker->mutex);
+		if (worker->quit) break;
+
+		int fd = worker->fd;
+		uint64_t offset = worker->offset;
+		uint32_t length = worker->length;
+		ide_io_job_type job_type = worker->job_type;
+		uint8_t *buffer = worker->buffer;
+		pthread_mutex_unlock(&worker->mutex);
+
+		int error = 0;
+		bool ok = job_type == IDE_IO_JOB_WRITE
+			? ide_pwrite_fd(fd, buffer, length, offset)
+			: ide_pread_fd(fd, buffer, length, offset);
+		if (!ok) error = errno ? errno : EIO;
+
+		pthread_mutex_lock(&worker->mutex);
+		worker->pending = false;
+		worker->completed = true;
+		worker->error = error != 0;
+		worker->saved_errno = error;
+		pthread_cond_broadcast(&worker->cond);
+	}
+	pthread_mutex_unlock(&worker->mutex);
+	return 0;
+}
+
+void ide_start_io_workers()
+{
+	for (int i = 0; i < 2; i++)
+	{
+		ide_io_worker *worker = &ide_io_workers[i];
+		if (worker->started) continue;
+
+		worker->index = i;
+		worker->quit = false;
+		worker->pending = false;
+		worker->completed = false;
+		worker->error = false;
+		pthread_mutex_init(&worker->mutex, 0);
+		pthread_cond_init(&worker->cond, 0);
+
+		pthread_attr_t attr;
+		pthread_attr_init(&attr);
+		cpu_set_t set;
+		CPU_ZERO(&set);
+		CPU_SET(0, &set);
+		pthread_attr_setaffinity_np(&attr, sizeof(set), &set);
+		int rc = pthread_create(&worker->thread, &attr, ide_io_worker_main, worker);
+		pthread_attr_destroy(&attr);
+		if (rc)
+		{
+			printf("IDE %d: cannot start I/O worker (%s), using synchronous I/O\n", i, strerror(rc));
+			pthread_cond_destroy(&worker->cond);
+			pthread_mutex_destroy(&worker->mutex);
+			continue;
+		}
+		worker->started = true;
+	}
+}
+
+static int ide_wait_io_job(ide_config *ide)
+{
+	ide_io_worker *worker = ide_io_worker_for(ide);
+	if (!worker->started) return 1;
+
+	fileTYPE *file = 0;
+	uint64_t offset = 0;
+	uint64_t end = 0;
+	uint32_t read_lba = 0;
+	uint32_t read_sectors = 0;
+	uint8_t buffer_slot = 0;
+	ide_io_job_type job_type = IDE_IO_JOB_NONE;
+	int saved_errno = 0;
+	bool error = false;
+	bool completed = false;
+
+	pthread_mutex_lock(&worker->mutex);
+	while (worker->pending)
+		pthread_cond_wait(&worker->cond, &worker->mutex);
+	if (worker->completed)
+	{
+		completed = true;
+		file = worker->file;
+		offset = worker->offset;
+		end = worker->offset + worker->length;
+		read_lba = worker->read_lba;
+		read_sectors = worker->read_sectors;
+		buffer_slot = worker->buffer_slot;
+		job_type = worker->job_type;
+		error = worker->error;
+		saved_errno = worker->saved_errno;
+		worker->completed = false;
+		worker->file = 0;
+	}
+	pthread_mutex_unlock(&worker->mutex);
+
+	if (!completed) return 1;
+	if (job_type == IDE_IO_JOB_READ)
+	{
+		uint8_t channel = ide_channel(ide);
+		ide_read_cache *cache = &ide_read_cache_data[channel];
+		cache->file = file;
+		cache->lba = read_lba;
+		cache->sectors = read_sectors;
+		cache->slot = buffer_slot;
+		cache->offset = 0;
+		cache->saved_errno = saved_errno;
+		cache->error = error;
+		cache->valid = true;
 		return 1;
 	}
-	else
+	if (error)
 	{
-		return FileReadAdv(drive->f, buf, cnt * 512, -1);
+		printf("IDE %04X asynchronous write failed at %llu (%s)\n",
+			ide->base, (unsigned long long)offset, strerror(saved_errno));
+		ide->xfer_write_error = 1;
+		return 0;
 	}
+	if (file)
+	{
+		file->offset = end;
+		if (file->offset > file->size) file->size = file->offset;
+	}
+	return 1;
+}
+
+static int ide_queue_write(ide_config *ide, fileTYPE *file, uint64_t offset, uint32_t length)
+{
+	ide_io_worker *worker = ide_io_worker_for(ide);
+	if (!worker->started || !file || !file->filp) return 0;
+
+	pthread_mutex_lock(&worker->mutex);
+	while (worker->pending)
+		pthread_cond_wait(&worker->cond, &worker->mutex);
+	if (worker->completed)
+	{
+		pthread_mutex_unlock(&worker->mutex);
+		return 0;
+	}
+
+	worker->file = file;
+	worker->buffer = ide_write_buf(ide);
+	worker->fd = fileno(file->filp);
+	worker->offset = offset;
+	worker->length = length;
+	worker->saved_errno = 0;
+	worker->error = false;
+	worker->job_type = IDE_IO_JOB_WRITE;
+	worker->pending = true;
+	pthread_cond_signal(&worker->cond);
+	pthread_mutex_unlock(&worker->mutex);
+	return 1;
+}
+
+static int ide_queue_read(fileTYPE *file, uint32_t lba, uint64_t file_lba, uint32_t sectors,
+	ide_io_worker *worker, uint8_t slot)
+{
+	if (!worker->started || !file || !file->filp || file->zip || !sectors) return 0;
+
+	pthread_mutex_lock(&worker->mutex);
+	if (worker->pending || worker->completed)
+	{
+		pthread_mutex_unlock(&worker->mutex);
+		return 0;
+	}
+	worker->file = file;
+	worker->buffer = ide_rd_buf[worker->index][slot];
+	worker->fd = fileno(file->filp);
+	worker->offset = file_lba * 512;
+	worker->length = sectors * 512;
+	worker->read_lba = lba;
+	worker->read_sectors = sectors;
+	worker->buffer_slot = slot;
+	worker->saved_errno = 0;
+	worker->error = false;
+	worker->job_type = IDE_IO_JOB_READ;
+	worker->pending = true;
+	pthread_cond_signal(&worker->cond);
+	pthread_mutex_unlock(&worker->mutex);
+	return 1;
+}
+
+static void ide_invalidate_read_cache(ide_config *ide)
+{
+	ide_read_cache_data[ide_channel(ide)].valid = false;
+}
+
+static int ide_take_read_cache(ide_config *ide, drive_t *drive, uint32_t lba, uint32_t sectors)
+{
+	ide_read_cache *cache = &ide_read_cache_data[ide_channel(ide)];
+	if (!cache->valid) return 0;
+
+	uint64_t cache_end = (uint64_t)cache->lba + cache->sectors;
+	uint64_t request_end = (uint64_t)lba + sectors;
+	bool hit = cache->file == drive->f && lba >= cache->lba && request_end <= cache_end;
+	int saved_errno = cache->saved_errno;
+	bool error = cache->error;
+	uint8_t slot = cache->slot;
+	if (!hit)
+	{
+		cache->valid = false;
+		return 0;
+	}
+	uint32_t consumed = (lba - cache->lba) + sectors;
+	if (error)
+	{
+		cache->valid = false;
+		printf("IDE %04X asynchronous read failed at LBA %u (%s)\n",
+			ide->base, lba, strerror(saved_errno));
+		return -1;
+	}
+
+	ide_rd_active[ide_channel(ide)] = slot;
+	ide_rd_active_offset[ide_channel(ide)] = cache->offset + (lba - cache->lba);
+	cache->lba += consumed;
+	cache->offset += consumed;
+	cache->sectors -= consumed;
+	cache->valid = cache->sectors != 0;
+	return 1;
+}
+
+static void ide_schedule_read_ahead(ide_config *ide, drive_t *drive, uint32_t lba, uint32_t sectors)
+{
+	ide_io_worker *worker = ide_io_worker_for(ide);
+	fileTYPE *file = drive->f;
+	if (!file || !file->filp || file->zip || lba < drive->offset) return;
+
+	uint64_t next_lba = (uint64_t)lba + sectors;
+	ide_read_cache *cache = &ide_read_cache_data[ide_channel(ide)];
+	if (cache->valid && cache->file == file && cache->lba == next_lba) return;
+	if (next_lba > 0xFFFFFFFFULL || next_lba < drive->offset) return;
+	uint64_t file_lba = next_lba - drive->offset;
+	uint64_t available = file->size / 512;
+	if (file_lba >= available) return;
+
+	uint64_t remaining = available - file_lba;
+	uint32_t ahead = (uint32_t)(remaining > IDE_CMD_MAX_SECTORS ? IDE_CMD_MAX_SECTORS : remaining);
+	uint8_t slot = ide_rd_active[ide_channel(ide)] ^ 1;
+	ide_invalidate_read_cache(ide);
+	ide_queue_read(file, (uint32_t)next_lba, file_lba, ahead, worker, slot);
+}
+
+void ide_stop_io_workers()
+{
+	ide_drain_write(&ide_inst[0]);
+	ide_drain_write(&ide_inst[1]);
+
+	for (int i = 0; i < 2; i++)
+	{
+		ide_io_worker *worker = &ide_io_workers[i];
+		if (!worker->started) continue;
+		ide_wait_io_job(&ide_inst[i]);
+
+		pthread_mutex_lock(&worker->mutex);
+		while (worker->pending)
+			pthread_cond_wait(&worker->cond, &worker->mutex);
+		worker->quit = true;
+		pthread_cond_signal(&worker->cond);
+		pthread_mutex_unlock(&worker->mutex);
+
+		pthread_join(worker->thread, 0);
+		pthread_cond_destroy(&worker->cond);
+		pthread_mutex_destroy(&worker->mutex);
+		worker->started = false;
+	}
+}
+
+static int readhdd(drive_t *drive, uint32_t lba, int cnt, uint8_t *buf)
+{
+	memset(buf, 0, (size_t)cnt * 512);
+
+	uint32_t fake_cnt = 0;
+	if (lba < drive->offset)
+	{
+		fake_cnt = drive->offset - lba;
+		if (fake_cnt > (uint32_t)cnt) fake_cnt = cnt;
+		if (!drive->type) fill_fake_rdb(drive, lba, fake_cnt, buf);
+	}
+	if (fake_cnt >= (uint32_t)cnt) return 1;
+
+	uint32_t file_lba = lba + fake_cnt - drive->offset;
+	return ide_pread(drive->f, buf + (size_t)fake_cnt * 512,
+		(size_t)(cnt - fake_cnt) * 512, (uint64_t)file_lba * 512);
 }
 
 static int read_send_block(ide_config *ide)
 {
 	uint8_t *buf = ide_xfer_buf(ide);
 	uint32_t cnt = ide->xfer_cnt;
+	buf += (size_t)(ide->xfer_lba - ide->xfer_start_lba) * 512;
 
 	ide->xfer_lba += cnt;
 	ide->regs.sector_count -= cnt;
@@ -852,8 +1282,6 @@ static int read_send_block(ide_config *ide)
 
 	cnt = ide->xfer_multi ? get_cnt(ide) : 1;
 	ide->xfer_cnt = cnt;
-	if (!ide->null) ide->null = (readhdd(&ide->drive[ide->regs.drv], ide->xfer_lba, cnt, buf) <= 0);
-	if (ide->null) memset(buf, 0, cnt * 512);
 
 	ide->state = IDE_STATE_WAIT_RD;
 	return 1;
@@ -874,20 +1302,36 @@ static void read_continue(ide_config *ide)
 
 static void process_read(ide_config *ide, int multi)
 {
-	uint8_t *buf = ide_xfer_buf(ide);
 	uint32_t lba = get_lba(ide);
 
 	dbg2_printf("  sector_count: %d\n", ide->regs.sector_count);
 
 	uint32_t cnt = multi ? get_cnt(ide) : 1;
-	ide->null = !FileSeekLBA(ide->drive[ide->regs.drv].f, (lba <= ide->drive[ide->regs.drv].offset) ? 0 : (lba - ide->drive[ide->regs.drv].offset));
-	if (!ide->null) ide->null = (readhdd(&ide->drive[ide->regs.drv], lba, cnt, buf) <= 0);
-	if (ide->null) memset(buf, 0, cnt * 512);
+	uint32_t command_cnt = ide->regs.sector_count ? ide->regs.sector_count : IDE_CMD_MAX_SECTORS;
+	ide->null = 0;
+	int cached = ide_take_read_cache(ide, &ide->drive[ide->regs.drv], lba, command_cnt);
+	if (!cached)
+	{
+		ide_rd_active[ide_channel(ide)] ^= 1;
+		ide_rd_active_offset[ide_channel(ide)] = 0;
+		if (readhdd(&ide->drive[ide->regs.drv], lba, command_cnt, ide_xfer_buf(ide)) <= 0)
+			cached = -1;
+	}
+	if (cached < 0)
+	{
+		ide->state = IDE_STATE_IDLE;
+		ide->regs.status = ATA_STATUS_RDY | ATA_STATUS_ERR | ATA_STATUS_IRQ;
+		ide->regs.error = ATA_ERR_UNC;
+		ide_set_regs(ide);
+		return;
+	}
 
+	ide->xfer_start_lba = lba;
 	ide->xfer_lba = lba;
 	ide->xfer_cnt = cnt;
 	ide->xfer_multi = multi;
 
+	ide_schedule_read_ahead(ide, &ide->drive[ide->regs.drv], lba, command_cnt);
 	read_continue(ide);
 }
 
@@ -902,6 +1346,59 @@ static void write_request_block(ide_config *ide)
 	ide->regs.io_size = cnt;
 	ide_set_regs(ide);
 	ide->state = IDE_STATE_WAIT_WR;
+}
+
+static int ide_flush_write(ide_config *ide)
+{
+	if (!ide_wait_io_job(ide)) return 0;
+	if (!ide->xfer_write_len) return !ide->xfer_write_error;
+
+	drive_t *drive = &ide->drive[ide->regs.drv];
+	uint32_t length = ide->xfer_write_len;
+	if (drive->f && (drive->f->mode & O_SYNC) != O_SYNC &&
+		ide_queue_write(ide, drive->f, ide->xfer_write_off, length))
+	{
+		ide->xfer_write_len = 0;
+		return 1;
+	}
+
+	ide->xfer_write_len = 0;
+	if (!drive->f || !ide_pwrite(drive->f, ide_write_buf(ide), length, ide->xfer_write_off))
+	{
+		printf("IDE %04X write failed at %llu (%u bytes, %s)\n",
+			ide->base, (unsigned long long)ide->xfer_write_off, length, strerror(errno));
+		ide->xfer_write_error = 1;
+		return 0;
+	}
+	return 1;
+}
+
+static int ide_drain_write(ide_config *ide)
+{
+	int ok = ide_flush_write(ide);
+	return ide_wait_io_job(ide) && ok;
+}
+
+static void ide_buffer_write(ide_config *ide, const uint8_t *buf, uint32_t lba, uint32_t length)
+{
+	drive_t *drive = &ide->drive[ide->regs.drv];
+	if (lba < drive->offset) return;
+
+	uint64_t offset = (uint64_t)(lba - drive->offset) * 512;
+	if (ide->xfer_write_len &&
+		ide->xfer_write_off + ide->xfer_write_len != offset &&
+		(!ide_flush_write(ide) || !ide_wait_io_job(ide)))
+	{
+		return;
+	}
+	if (!ide->xfer_write_len) ide->xfer_write_off = offset;
+	if (ide->xfer_write_len + length > sizeof(ide_wr_buf[0]) &&
+		(!ide_flush_write(ide) || !ide_wait_io_job(ide)))
+		return;
+	if (!ide->xfer_write_len) ide->xfer_write_off = offset;
+
+	memcpy(ide_write_buf(ide) + ide->xfer_write_len, buf, length);
+	ide->xfer_write_len += length;
 }
 
 static int write_recv_block(ide_config *ide)
@@ -923,7 +1420,7 @@ static int write_recv_block(ide_config *ide)
 	else
 	{
 		uint32_t lba = ide->xfer_lba;
-		if (!ide->null) ide->null = (lba < ide->drive[ide->regs.drv].offset) ? 0 : (FileWriteAdv(ide->drive[ide->regs.drv].f, ide_buf, cnt * 512, -1) <= 0);
+		if (!ide->null && !ide->xfer_write_error) ide_buffer_write(ide, ide_buf, lba, cnt * 512);
 		lba += cnt;
 		ide->xfer_lba = lba;
 		ide->regs.sector_count -= cnt;
@@ -932,8 +1429,14 @@ static int write_recv_block(ide_config *ide)
 
 	if (!ide->regs.sector_count)
 	{
+		ide_flush_write(ide);
 		ide->state = IDE_STATE_IDLE;
 		ide->regs.status = ATA_STATUS_RDY | ATA_STATUS_IRQ;
+		if (ide->xfer_write_error)
+		{
+			ide->regs.status |= ATA_STATUS_ERR;
+			ide->regs.error = ATA_ERR_UNC;
+		}
 		ide_set_regs(ide);
 		return 0;
 	}
@@ -942,23 +1445,29 @@ static int write_recv_block(ide_config *ide)
 	return 1;
 }
 
-static void write_continue(ide_config *ide, uint64_t start)
+static void write_continue(ide_config *ide)
 {
-	while (ide_xfer_budget_left(start) && ide_wait_req(ide) == 5 && write_recv_block(ide)) {}
+	// Keep one PIO block per poll. Storage I/O is batched separately and must
+	// not allow the FPGA handshake to run faster than a real transfer.
+	if (ide_wait_req(ide) == 5) write_recv_block(ide);
 }
 
 static void process_write(ide_config *ide, int multi)
 {
 	uint32_t lba = get_lba(ide);
 
-	ide->null = (ide->regs.cmd != 0xFA) ? !FileSeekLBA(ide->drive[ide->regs.drv].f, (lba <= ide->drive[ide->regs.drv].offset) ? 0 : (lba - ide->drive[ide->regs.drv].offset)) : 1;
+	ide_invalidate_read_cache(ide);
+	ide->null = ide->regs.cmd == 0xFA;
+	ide->xfer_write_off = 0;
+	ide->xfer_write_len = 0;
+	ide->xfer_write_error = 0;
 
 	ide->xfer_lba = lba;
 	ide->xfer_multi = multi;
 	ide->xfer_irq = 0;
 
 	write_request_block(ide);
-	write_continue(ide, ide_time_us());
+	write_continue(ide);
 }
 
 static int handle_hdd(ide_config *ide)
@@ -1036,6 +1545,23 @@ static int handle_hdd(ide_config *ide)
 		ide_set_regs(ide);
 		break;
 
+	case 0xE7: // flush cache
+	case 0xEA: // flush cache extended
+		{
+			drive_t *drive = &ide->drive[ide->regs.drv];
+			ide_drain_write(ide);
+			int ok = !ide->xfer_write_error && drive->f && drive->f->filp;
+			if (ok && fdatasync(fileno(drive->f->filp))) ok = 0;
+			ide->regs.status = ATA_STATUS_RDY | ATA_STATUS_IRQ;
+			if (!ok)
+			{
+				ide->regs.status |= ATA_STATUS_ERR;
+				ide->regs.error = ATA_ERR_UNC;
+			}
+			ide_set_regs(ide);
+		}
+		break;
+
 	case 0x90: // execute device diagnostic
 		// Return the ATA drive-0-passed diagnostic code. Some system BIOSes
 		// require this command to succeed before registering the disk.
@@ -1081,6 +1607,14 @@ void ide_io(int num, int req)
 	{
 		ide->state = IDE_STATE_IDLE;
 		ide_get_regs(ide);
+		ide->xfer_write_error = 0;
+		if (!ide_wait_io_job(ide))
+		{
+			ide->regs.status = ATA_STATUS_RDY | ATA_STATUS_ERR | ATA_STATUS_IRQ;
+			ide->regs.error = ATA_ERR_UNC;
+			ide_set_regs(ide);
+			return;
+		}
 
 		dbg2_printf("IDE command: %02X (on %d)\n", ide->regs.cmd, ide->regs.drv);
 		int err = 0;
@@ -1106,8 +1640,7 @@ void ide_io(int num, int req)
 		}
 		else if (ide->state == IDE_STATE_WAIT_WR)
 		{
-			uint64_t start = ide_time_us();
-			if (write_recv_block(ide)) write_continue(ide, start);
+			write_recv_block(ide);
 		}
 		else if (ide->state == IDE_STATE_WAIT_PKT_CMD)
 		{
@@ -1138,6 +1671,10 @@ void ide_io(int num, int req)
 	}
 	else if (req == 6) // reset
 	{
+		ide_drain_write(ide);
+		ide_invalidate_read_cache(ide);
+		ide->xfer_write_error = 0;
+
 		if (ide->state != IDE_STATE_RESET)
 		{
 			printf("IDE %04X reset start\n", ide->base);
@@ -1170,6 +1707,13 @@ int ide_is_placeholder(int num)
 
 void ide_reset(uint8_t hotswap[4])
 {
+	ide_drain_write(&ide_inst[0]);
+	ide_drain_write(&ide_inst[1]);
+	ide_invalidate_read_cache(&ide_inst[0]);
+	ide_invalidate_read_cache(&ide_inst[1]);
+	ide_inst[0].xfer_write_error = 0;
+	ide_inst[1].xfer_write_error = 0;
+
 	ide_inst[0].drive[0].placeholder = 0;
 	ide_inst[0].drive[1].placeholder = 0;
 	ide_inst[1].drive[0].placeholder = 0;
@@ -1201,6 +1745,7 @@ int ide_open(uint8_t unit, const char* filename)
 {
 	static fileTYPE hdd_file[4] = {};
 	chs_t chs = {};
+	ide_flush_image(&hdd_file[unit]);
 
 	if (!is_minimig()
 	    || ((minimig_config.ide_cfg & 1) && minimig_config.hardfile[unit].cfg))

@@ -644,7 +644,7 @@ void atari800_open_cartridge_file(const char* name, int match_index)
 
 	FileClose(f);
 
-	if (FileOpenEx(f, name, !FileCanWrite(name) || (get_a8bit_reg(REG_ATARI_STATUS1) & STATUS1_MASK_RDONLY) ? O_RDONLY : (O_RDWR | O_SYNC)))
+	if (FileOpenEx(f, name, !FileCanWrite(name) || (get_a8bit_reg(REG_ATARI_STATUS1) & STATUS1_MASK_RDONLY) ? O_RDONLY : (O_RDWR | FileGetSyncFlag())))
 	{
 		// set_a8bit_reg(REG_PAUSE, 1);
 
@@ -1489,7 +1489,7 @@ static void set_drive_status(int drive_number, const char *name, uint8_t ext_ind
 		!FileCanWrite(name) || (get_a8bit_reg(REG_ATARI_STATUS1) & STATUS1_MASK_RDONLY);
 
 
-	if(!FileOpenEx(&drive_infos[drive_number].file, name, read_only ? O_RDONLY : (O_RDWR | O_SYNC))) return;
+	if(!FileOpenEx(&drive_infos[drive_number].file, name, read_only ? O_RDONLY : (O_RDWR | FileGetSyncFlag()))) return;
 
 	if(read_only) info |= INFO_RO;
 
