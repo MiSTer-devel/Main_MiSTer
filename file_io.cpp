@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include <string.h>
 #include <fcntl.h>
+#include <unistd.h>
 #include <strings.h>
 #include <sys/stat.h>
 #include <dirent.h>
@@ -917,7 +918,11 @@ int FileCanWrite(const char *name)
 	}
 
 	//printf("FileCanWrite: mode=%04o.\n", st.st_mode);
-	return ((st.st_mode & S_IWUSR) != 0);
+	if (!(st.st_mode & S_IWUSR)) return 0;
+
+	// The mode bits don't reflect a read-only mount (e.g. a FAT card mounted ro):
+	// opening such a file O_RDWR then fails with EROFS.
+	return access(full_path, W_OK) == 0;
 }
 
 void create_path(const char *base_dir, const char* sub_dir)
