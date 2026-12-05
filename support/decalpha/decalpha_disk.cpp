@@ -187,7 +187,7 @@ static int can_buffer(int disk, fileTYPE *f, uint64_t off, int sz)
 		{
 			char procpath[64];
 			snprintf(procpath, sizeof(procpath), "/proc/self/fd/%d", fileno(f->filp));
-			s->fd = open(procpath, O_WRONLY | O_SYNC | O_CLOEXEC);
+			s->fd = open(procpath, O_WRONLY | FileGetSyncFlag() | O_CLOEXEC);
 			if (s->fd < 0) s->fd = dup(fileno(f->filp));
 			if (s->fd < 0) return 0;
 		}

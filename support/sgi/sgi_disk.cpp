@@ -56,7 +56,7 @@ static void flush_run(int disk, run *r)
 	}
 	else
 	{
-		int fd = open(s->path, O_WRONLY | O_SYNC | O_CLOEXEC);
+		int fd = open(s->path, O_WRONLY | FileGetSyncFlag() | O_CLOEXEC);
 		ok = fd >= 0 && pwrite64(fd, r->data, len, r->off) == (ssize_t)len;
 		if (fd >= 0) close(fd);
 	}

@@ -761,7 +761,7 @@ void InsertFloppy(adfTYPE* drive, char* path)
 		return;
 	}
 
-	if (!FileOpenEx(&drive->file, path, writable ? O_RDWR | O_SYNC : O_RDONLY))
+	if (!FileOpenEx(&drive->file, path, writable ? O_RDWR | FileGetSyncFlag() : O_RDONLY))
 	{
 		return;
 	}
