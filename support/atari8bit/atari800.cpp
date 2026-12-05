@@ -2113,7 +2113,7 @@ static uint16_t cas_block_multiple;
 static uint8_t cas_fsk_bit;
 static uint8_t pwm_bit;
 static uint8_t pwm_bit_order;
-static int cas_block_pause;
+static uint8_t cas_slow_pause;
 
 void atari800_check_osd_key(unsigned short key, int press)
 {
@@ -2328,7 +2328,7 @@ static void handle_cas()
 		{
 			atari800_tape_enqueue((cas_block_turbo_prev != 0xFF ? cas_block_turbo_prev : cas_block_turbo) ? pwm_bit : 1, 16);
 			atari800_tape_wait();
-			wait_us(cas_block_pause);
+			wait_us(cas_block_turbo && cas_slow_pause ? 1750000 : 10000);
 		}
 	}
 }
@@ -2342,7 +2342,7 @@ void atari800_set_image(int ext_index, int file_index, const char *name)
 		cas_block_turbo_prev = 0xFF;
 		set_a8bit_reg(TAPE_RESET, 1);
 		set_a8bit_reg(TAPE_RESET, 0);
-		cas_block_pause = (get_a8bit_reg(REG_ATARI_STATUS2) & STATUS2_MASK_TAPE_SLOW) ? 400000 : 10000;
+		cas_slow_pause = (get_a8bit_reg(REG_ATARI_STATUS2) & STATUS2_MASK_TAPE_SLOW) ? 1 : 0;
 		if(name[0] && FileOpen(&cas_file, name))
 		{
 			cas_sample_duration = (core_hz + 300) / 600;
