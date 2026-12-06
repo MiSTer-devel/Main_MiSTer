@@ -514,7 +514,7 @@ static void tos_select_hdd_image(int i, const char *name)
 	}
 	else
 	{
-		if (FileOpenEx(&hdd_image[i], name, (O_RDWR | O_SYNC)))
+		if (FileOpenEx(&hdd_image[i], name, (O_RDWR | FileGetSyncFlag())))
 		{
 			config.system_ctrl |= (TOS_ACSI0_ENABLE << i);
 		}

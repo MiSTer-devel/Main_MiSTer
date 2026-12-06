@@ -126,9 +126,13 @@ struct ide_config
 	regs_t   regs;
 
 	uint32_t xfer_lba;
+	uint32_t xfer_start_lba;
 	uint16_t xfer_cnt;
 	uint8_t  xfer_multi;
 	uint8_t  xfer_irq;
+	uint64_t xfer_write_off;
+	uint32_t xfer_write_len;
+	uint8_t  xfer_write_error;
 
 	drive_t drive[2];
 };
@@ -161,6 +165,8 @@ void ide_img_set(uint32_t drvnum, fileTYPE *f, int cd, int sectors = 0, int head
 int ide_is_placeholder(int num);
 void ide_reset(uint8_t hotswap[4]);
 int ide_open(uint8_t unit, const char* filename);
+void ide_start_io_workers();
+void ide_stop_io_workers();
 
 void ide_io(int num, int req);
 

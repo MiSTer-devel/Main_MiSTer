@@ -2089,7 +2089,7 @@ int user_io_file_mount(const char *name, unsigned char index, char pre, int pre_
 			else
 			{
 				writable = FileCanWrite(name);
-				ret = FileOpenEx(&sd_image[index], name, writable ? (O_RDWR | O_SYNC) : O_RDONLY);
+				ret = FileOpenEx(&sd_image[index], name, writable ? (O_RDWR | FileGetSyncFlag()) : O_RDONLY);
 				if (ret && len > 4) {
 					const char *core_name = user_io_get_core_name();
 					const char *orig_core_name = user_io_get_core_name(1);
@@ -3310,7 +3310,7 @@ void user_io_poll()
 				if (sd_image[disk].type == 2 && !lba)
 				{
 					//Create the file
-					if (FileOpenEx(&sd_image[disk], sd_image[disk].path, O_CREAT | O_RDWR | O_SYNC))
+					if (FileOpenEx(&sd_image[disk], sd_image[disk].path, O_CREAT | O_RDWR | FileGetSyncFlag()))
 					{
 						diskled_on();
 						if (FileWriteAdv(&sd_image[disk], buffer[disk], sz))

@@ -45,6 +45,7 @@ typedef struct {
 	uint16_t osd_timeout;
 	uint8_t gamepad_defaults;
 	uint8_t recents;
+	uint8_t disk_sync;
 	uint16_t jamma_vid;
 	uint16_t jamma_pid;
 	uint16_t jamma2_vid;

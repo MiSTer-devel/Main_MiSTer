@@ -461,6 +461,11 @@ int FileOpenZip(fileTYPE *file, const char *name, uint32_t crc32)
 	return 1;
 }
 
+int FileGetSyncFlag()
+{
+	return cfg.disk_sync ? O_SYNC : 0;
+}
+
 int FileOpenEx(fileTYPE *file, const char *name, int mode, char mute, int use_zip)
 {
 	make_fullpath((char*)name, mode);

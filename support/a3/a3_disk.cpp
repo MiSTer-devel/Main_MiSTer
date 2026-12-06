@@ -267,7 +267,7 @@ static void store_pending(int disk, fileTYPE *f)
 	if (!found) return;
 	if (g[disk].prodos) a2_dos_track_to_prodos(out, trk);
 	else memcpy(out, trk, A2_TRACK_SIZE);
-	// one write per track, 16 sector writes with O_SYNC are too slow for SOS formatter
+	// One write per track: 16 sector writes are too slow with disk_sync enabled.
 	if (FileSeek(f, g[disk].off + (int64_t)t * A2_TRACK_SIZE, SEEK_SET)) FileWriteAdv(f, out, A2_TRACK_SIZE);
 }
 
