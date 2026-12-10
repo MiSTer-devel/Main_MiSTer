@@ -18,6 +18,7 @@
 // status bits [54:52] (the "Network" option in the core's OSD):
 //   0 Off, 1 eth0 (shared, BPF filtered), 2 eth1 (dedicated),
 //   3 macvlan child of eth0, 4 tap0.
+// An NXTETH02 core (NeXT-Color) latches it in the mailbox's NET_MODE word at reset instead.
 
 #define NEXT_ENET_STATUS_OPT "[54:52]"
 

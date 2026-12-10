@@ -3,11 +3,12 @@
 // DDR3 mailbox layout (ARM physical 0x1FF00000, the same window the
 // A2065 uses; the cores are mutually exclusive).  All slots are 64-bit
 // little-endian words; frame byte i sits at slot byte 8+i:
-//   +0x0000  MAGIC     0x4E58544554483031 ("NXTETH01"), FPGA-written
+//   +0x0000  MAGIC     0x4E58544554483031 ("NXTETH01") or ...32 ("NXTETH02"), FPGA-written last
 //   +0x0008  TX_WPTR   FPGA increments per transmitted frame
 //   +0x0010  RX_WPTR   this daemon increments per delivered frame
 //   +0x0018  RX_RPTR   FPGA increments per consumed frame
 //   +0x0020  GUEST_MAC bit63 valid, bits[47:0] station address
+//   +0x0028  NET_MODE  NXTETH02 only: bit63 valid, bits[2:0] the NB_MODE_, latched at core reset
 //   +0x0800  TX slots: 4 x 2048 bytes (u64 len header, then frame)
 //   +0x2800  RX slots: 4 x 2048 bytes
 
@@ -30,6 +31,8 @@ extern int  ethernet_set_mac_filter(const uint8_t *mac);
 extern int  ethernet_macvlan_create(const char *parent, const char *name, const uint8_t *mac);
 extern void ethernet_macvlan_delete(const char *name);
 extern int  a2065_mode_available(int mode);
+extern void ethernet_offload_off(const char *iface);
+extern void ethernet_offload_on(const char *iface);
 
 #define NB_BASE        0x1FF00000UL
 #define NB_SIZE        0x10000UL
@@ -39,12 +42,14 @@ extern int  a2065_mode_available(int mode);
 #define NB_RXWPTR_OFF  0x0010
 #define NB_RXRPTR_OFF  0x0018
 #define NB_MAC_OFF     0x0020
+#define NB_NETMODE_OFF 0x0028
 #define NB_TXSLOT_OFF  0x0800
 #define NB_RXSLOT_OFF  0x2800
 #define NB_SLOT_SIZE   0x800
 #define NB_RING        4
 
-#define NB_MAGIC       0x4E58544554483031ULL
+#define NB_MAGIC       0x4E58544554483031ULL   // "NXTETH01" (NeXT): the mode in status[54:52]
+#define NB_MAGIC2      0x4E58544554483032ULL   // "NXTETH02" (NeXT-Color): the mode in NET_MODE
 
 #define NB_MODE_OFF     0
 #define NB_MODE_ETH0    1
@@ -54,6 +59,10 @@ extern int  a2065_mode_available(int mode);
 
 #define MACVLAN_NAME   "next0"
 #define MAX_FRAME      1600
+#define MAX_WIRE_FRAME 1518
+
+#define RXQ_LEN        64      // in front of the 4-slot FPGA ring, which a TCP burst overruns
+#define RXQ_MAX_AGE_MS 50      // a guest that arms late sees no stale traffic
 
 static volatile uint8_t *mb = 0;
 static int      running = 0;      // start() called for this core
@@ -63,6 +72,17 @@ static int      made_macvlan = 0;
 static uint64_t tx_rd = 0;        // local TX ring read index
 static uint8_t  guest_mac[6];
 static int      mac_known = 0;
+static const char *offload_iface = 0;
+
+struct rxq_frame
+{
+	unsigned long t;              // GetTimer(0) when received
+	int           len;
+	uint8_t       data[MAX_FRAME];
+};
+static rxq_frame rxq[RXQ_LEN];
+static int      rxq_head = 0;     // oldest queued frame
+static int      rxq_count = 0;
 
 static inline uint64_t rd64(uint32_t off)
 {
@@ -82,8 +102,15 @@ static int read_guest_mac(uint8_t *out)
 	return 1;
 }
 
+static void rxq_flush(void)
+{
+	rxq_head = 0;
+	rxq_count = 0;
+}
+
 static void close_link(void)
 {
+	rxq_flush();
 	if (link_open)
 	{
 		ethernet_close();
@@ -93,6 +120,11 @@ static void close_link(void)
 	{
 		ethernet_macvlan_delete(MACVLAN_NAME);
 		made_macvlan = 0;
+	}
+	if (offload_iface)
+	{
+		ethernet_offload_on(offload_iface);
+		offload_iface = 0;
 	}
 }
 
@@ -125,6 +157,13 @@ static void open_link(int mode)
 		return;
 	}
 
+	// GRO and friends would hand the guest frames larger than its NIC takes
+	if (mode != NB_MODE_TAP)
+	{
+		offload_iface = (mode == NB_MODE_ETH1) ? "eth1" : "eth0";
+		ethernet_offload_off(offload_iface);
+	}
+
 	if (!ethernet_open(iface, promisc)) return;
 	link_open = 1;
 
@@ -153,6 +192,7 @@ void next_enet_start(void)
 	}
 	running = 1;
 	tx_rd = 0;
+	rxq_flush();
 	mac_known = 0;
 	cur_mode = NB_MODE_OFF;
 	printf("[next-enet] armed, waiting for the core mailbox\n");
@@ -166,9 +206,18 @@ void next_enet_stop(void)
 	printf("[next-enet] stopped\n");
 }
 
-static int mode_from_status(void)
+static int mode_now(uint64_t magic)
 {
-	int mode = (int)user_io_status_get(NEXT_ENET_STATUS_OPT);
+	int mode;
+	if (magic == NB_MAGIC2)
+	{
+		uint64_t v = rd64(NB_NETMODE_OFF);
+		mode = (v >> 63) ? (int)(v & 7) : NB_MODE_OFF;
+	}
+	else
+	{
+		mode = (int)user_io_status_get(NEXT_ENET_STATUS_OPT);
+	}
 	if (mode < 0 || mode > NB_MODE_TAP) mode = NB_MODE_OFF;
 	if (!a2065_mode_available(mode)) mode = NB_MODE_OFF;
 	return mode;
@@ -187,7 +236,8 @@ void next_enet_poll(void)
 	static uint8_t frame[MAX_FRAME];
 
 	if (!running || !mb) return;
-	if (rd64(NB_MAGIC_OFF) != NB_MAGIC) return;   // core not up yet
+	uint64_t magic = rd64(NB_MAGIC_OFF);
+	if (magic != NB_MAGIC && magic != NB_MAGIC2) return;   // core not up yet
 
 	// track the guest MAC published by the FPGA
 	uint8_t m[6];
@@ -202,7 +252,7 @@ void next_enet_poll(void)
 	}
 
 	// follow the OSD selection
-	int mode = mode_from_status();
+	int mode = mode_now(magic);
 	if (mode != cur_mode)
 	{
 		cur_mode = mode;
@@ -237,28 +287,47 @@ void next_enet_poll(void)
 		tx_rd++;
 	}
 
-	// Deliver received frames while the FPGA ring has room, and drain
-	// the socket dry every pass: a NIC whose receiver is not keeping up
-	// drops frames on the wire, it does not queue them for later.  The
-	// kernel socket buffer would otherwise hold every LAN broadcast
-	// since bridge-up and flood the guest with stale traffic the moment
-	// it arms its receiver (which broke the boot ROM's ethernet
-	// self-test on a live network).
+	// drain the socket every pass, so no stale traffic waits in the kernel; a full queue drops the frame
 	for (;;)
 	{
-		int len = ethernet_recv_nb(frame, MAX_FRAME);
+		int len = ethernet_recv_nb(frame, sizeof(frame));
 		if (len <= 0) break;
-		if (len < 14) continue;
+		if (len < 14 || len > MAX_WIRE_FRAME) continue;
+		if (rxq_count == RXQ_LEN) continue;
 
-		uint64_t rxw = rd64(NB_RXWPTR_OFF);
-		uint64_t rxr = rd64(NB_RXRPTR_OFF);
-		if (rxw - rxr >= NB_RING) continue;   // ring full: drop, keep draining
+		rxq_frame *q = &rxq[(rxq_head + rxq_count) % RXQ_LEN];
+		q->t = GetTimer(0);
+		q->len = len;
+		memcpy(q->data, frame, len);
+		rxq_count++;
+	}
+
+	// deliver queued frames while the FPGA ring has room
+	uint64_t rxw = rd64(NB_RXWPTR_OFF);
+	uint64_t rxr = rd64(NB_RXRPTR_OFF);
+	unsigned long now = GetTimer(0);
+	while (rxq_count)
+	{
+		rxq_frame *q = &rxq[rxq_head];
+		if (now - q->t > RXQ_MAX_AGE_MS)
+		{
+			rxq_head = (rxq_head + 1) % RXQ_LEN;
+			rxq_count--;
+			continue;
+		}
+		if (rxw - rxr >= NB_RING)
+		{
+			rxr = rd64(NB_RXRPTR_OFF);
+			if (rxw - rxr >= NB_RING) break;   // ring full: keep the rest queued
+		}
 
 		uint32_t slot = NB_RXSLOT_OFF + NB_SLOT_SIZE * (uint32_t)(rxw & (NB_RING - 1));
-		memcpy((void *)(mb + slot + 8), frame, len);
+		memcpy((void *)(mb + slot + 8), q->data, q->len);
 		__sync_synchronize();
-		wr64(slot, (uint64_t)len);
+		wr64(slot, (uint64_t)q->len);
 		__sync_synchronize();
-		wr64(NB_RXWPTR_OFF, rxw + 1);
+		wr64(NB_RXWPTR_OFF, ++rxw);
+		rxq_head = (rxq_head + 1) % RXQ_LEN;
+		rxq_count--;
 	}
 }
