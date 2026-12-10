@@ -1,4 +1,4 @@
-// HP 9000 family (HP9K715, HP9K385): user_io hooks, each gated on the family.
+// HP 9000 family (HP9K715, HP9K385, HP9K425): user_io hooks, each gated on the family.
 
 #ifndef HP9K_H
 #define HP9K_H
@@ -11,6 +11,7 @@ enum hp9k_model_t
 	HP9K_NONE,
 	HP9K_715,
 	HP9K_385,
+	HP9K_425,
 };
 
 hp9k_model_t hp9k_model();
