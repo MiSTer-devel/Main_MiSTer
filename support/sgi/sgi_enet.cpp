@@ -57,9 +57,16 @@ extern void ethernet_offload_on(const char *iface);
 #define RX_GOOD_END   0x30
 #define TX_SUCCESS    0x08
 
+// Guest RAM in the core's 256 MB DDR3 window (ARM 0x30000000): its first
+// 128 MB at window offset 0x08000000, and with the 192 MB setting the third
+// 64 MB bank wrapped to offset 0, because the core forms the window offset
+// modulo 256 MB (SGIIndy_MiSTer ddr3_mux.sv). The whole window is mapped and
+// every access wraps the same way.
 #define RAM_PHYS      0x08000000u
-#define RAM_ARM       0x38000000u
-#define RAM_LEN       0x08000000u
+#define WIN_ARM       0x30000000u
+#define WIN_LEN       0x10000000u
+#define RAM_WOFF      0x08000000u
+#define RAM_LEN       0x0C000000u
 
 #define MODE_OFF      0
 #define MODE_ETH0     1
@@ -127,10 +134,11 @@ static void win_inval(void)
 
 static inline int in_ram(uint32_t pa, uint32_t n) { return pa >= RAM_PHYS && pa - RAM_PHYS <= RAM_LEN - n; }
 static inline uint32_t phys(uint32_t a) { return a & 0x1FFFFFFF; }
-static inline uint32_t g_rd32(uint32_t pa) { return *(volatile uint32_t *)(ram + ((pa - RAM_PHYS) ^ 4)); }
-static inline void g_wr16(uint32_t pa, uint16_t v) { *(volatile uint16_t *)(ram + ((pa - RAM_PHYS) ^ 6)) = v; }
-static inline uint8_t g_rd8(uint32_t pa) { return ram[(pa - RAM_PHYS) ^ 7]; }
-static inline void g_wr8(uint32_t pa, uint8_t v) { ram[(pa - RAM_PHYS) ^ 7] = v; }
+static inline uint32_t g_off(uint32_t pa) { return (RAM_WOFF + (pa - RAM_PHYS)) & (WIN_LEN - 1); }
+static inline uint32_t g_rd32(uint32_t pa) { return *(volatile uint32_t *)(ram + (g_off(pa) ^ 4)); }
+static inline void g_wr16(uint32_t pa, uint16_t v) { *(volatile uint16_t *)(ram + (g_off(pa) ^ 6)) = v; }
+static inline uint8_t g_rd8(uint32_t pa) { return ram[g_off(pa) ^ 7]; }
+static inline void g_wr8(uint32_t pa, uint8_t v) { ram[g_off(pa) ^ 7] = v; }
 
 static void g_copy_in(uint32_t pa, const uint8_t *src, int n)
 {
@@ -139,7 +147,7 @@ static void g_copy_in(uint32_t pa, const uint8_t *src, int n)
 	{
 		uint64_t v;
 		memcpy(&v, src, 8);
-		*(volatile uint64_t *)(ram + (pa - RAM_PHYS)) = __builtin_bswap64(v);
+		*(volatile uint64_t *)(ram + g_off(pa)) = __builtin_bswap64(v);
 	}
 	while (n--) g_wr8(pa++, *src++);
 }
@@ -149,7 +157,7 @@ static void g_copy_out(uint8_t *dst, uint32_t pa, int n)
 	while (n && (pa & 7)) { *dst++ = g_rd8(pa++); n--; }
 	for (; n >= 8; n -= 8, pa += 8, dst += 8)
 	{
-		uint64_t v = __builtin_bswap64(*(volatile uint64_t *)(ram + (pa - RAM_PHYS)));
+		uint64_t v = __builtin_bswap64(*(volatile uint64_t *)(ram + g_off(pa)));
 		memcpy(dst, &v, 8);
 	}
 	while (n--) *dst++ = g_rd8(pa++);
@@ -402,7 +410,7 @@ void sgi_enet_start(void)
 {
 	send_mac();
 
-	if (!ram && !(ram = (volatile uint8_t *)shmem_map(RAM_ARM, RAM_LEN))) return;
+	if (!ram && !(ram = (volatile uint8_t *)shmem_map(WIN_ARM, WIN_LEN))) return;
 	running = 1;
 	cur_mode = -1;
 	seeq_cnt = -1;
