@@ -57,11 +57,7 @@ extern void ethernet_offload_on(const char *iface);
 #define RX_GOOD_END   0x30
 #define TX_SUCCESS    0x08
 
-// Guest RAM in the core's 256 MB DDR3 window (ARM 0x30000000): its first
-// 128 MB at window offset 0x08000000, and with the 192 MB setting the third
-// 64 MB bank wrapped to offset 0, because the core forms the window offset
-// modulo 256 MB (SGIIndy_MiSTer ddr3_mux.sv). The whole window is mapped and
-// every access wraps the same way.
+// Guest RAM sits at window offset 0x08000000 and wraps at 256 MB (192 MB setting)
 #define RAM_PHYS      0x08000000u
 #define WIN_ARM       0x30000000u
 #define WIN_LEN       0x10000000u
