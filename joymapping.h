@@ -205,6 +205,12 @@ char *get_jkmap_name(int dev);
 char *get_kbdmap_name(int dev);
 void default_v3_stick(int dev, int fd, uint32_t *map);
 int map_entry_uses_axis(uint32_t map, uint16_t axis);
+struct MappingAxis
+{
+	const uint32_t *map;
+	bool can_split;
+};
+MappingAxis get_mapping_axis(int dev, uint16_t axis);
 void clear_mapping_trigger_capture();
 void prepare_mapping_trigger_capture();
 void record_menu_tmp_axis_stage();

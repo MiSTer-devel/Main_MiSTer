@@ -2381,7 +2381,18 @@ static int is_8bitdo_menu_axis(int dev, uint16_t axis)
 	return axis == 9 && input[dev].vid == 0x2dc8 && (input[dev].pid == 0x3100 || input[dev].pid == 0x3104);
 }
 
-static int axis_has_negative_binding(int dev, uint16_t axis)
+static int axis_has_button_binding(int dev, uint16_t key, const uint32_t *axis_map)
+{
+	for (int n = 0; n < NUMBUTTONS; n++)
+	{
+		const uint32_t codes[] = { input[dev].map[n], axis_map[n] };
+		for (uint32_t code : codes)
+			if ((code & 0xFFFF) == key || (code >> 16) == key) return 1;
+	}
+	return 0;
+}
+
+static int axis_has_negative_binding(int dev, uint16_t axis, const uint32_t *axis_map)
 {
 	// Wheel axes (steering, pedals) give only the 'max' direction. Their stick slots
 	// are cleared when the map loads, but the stick tests of the joystick setup put
@@ -2390,42 +2401,56 @@ static int axis_has_negative_binding(int dev, uint16_t axis)
 	if (input[dev].quirk == QUIRK_WHEEL) return 0;
 
 	for (int n = SYS_AXIS1_X; n <= SYS_AXIS2_Y; n++)
-		if (input[dev].mmap[n] && map_axis_code(input[dev].mmap[n]) == axis) return 1;
+		if (axis_map[n] && map_axis_code(axis_map[n]) == axis) return 1;
 
 	if (is_8bitdo_menu_axis(dev, axis)) return 0;
 
-	const uint32_t key = KEY_EMU + (axis << 1);
-	for (int n = 0; n < NUMBUTTONS; n++)
-	{
-		const uint32_t codes[] = { input[dev].map[n], input[dev].mmap[n] };
-		for (uint32_t code : codes)
-			if ((code & 0xFFFF) == key || (code >> 16) == key) return 1;
-	}
-	return 0;
+	return axis_has_button_binding(dev, KEY_EMU + (axis << 1), axis_map);
 }
 
-static int trigger_axis_edge(int dev, uint16_t axis, int value, const input_absinfo *absinfo, uint8_t last_edge, uint8_t *edge)
+static uint8_t trigger_axis_edges(const uint32_t *axis_map, uint16_t axis, int value, const input_absinfo *absinfo, uint8_t last_edge, uint8_t *edge)
 {
-	int is_trigger = 0;
+	uint8_t assigned = 0;
 	*edge = 0;
 
 	for (int trigger = 0; trigger < 2; trigger++)
 	{
-		const uint32_t map = input[dev].mmap[SYS_AXIS_L2 + trigger];
+		const uint32_t map = axis_map[SYS_AXIS_L2 + trigger];
 		if (!(map & MAP_FLAG_TRIGGER) || map_axis_code(map) != axis)
 			continue;
 
-		is_trigger = 1;
-		const uint16_t button = input[dev].mmap[SYS_BTN_L2 + trigger] & 0xFFFF;
+		const uint16_t button = axis_map[SYS_BTN_L2 + trigger] & 0xFFFF;
 		const uint16_t key_min = KEY_EMU + (axis << 1);
 		const uint8_t pressed_edge = (button == key_min) ? 1 : (button == key_min + 1) ? 2 :
 			((map & MAP_FLAG_NEGATIVE) ? 1 : 2);
+		assigned |= (map & MAP_FLAG_CENTERED) ? pressed_edge : 3;
 		const uint8_t level = normalize_analog_trigger(map, value, absinfo);
 		if (level >= ((last_edge & pressed_edge) ? TRIGGER_RELEASE_LEVEL : TRIGGER_PRESS_LEVEL))
 			*edge |= pressed_edge;
 	}
 
-	return is_trigger;
+	return assigned;
+}
+
+static uint8_t axis_button_edges(int dev, uint16_t axis, int value, const input_absinfo *absinfo)
+{
+	const auto binding = get_mapping_axis(dev, axis);
+	const bool can_split = binding.can_split && input[dev].quirk != QUIRK_WHEEL && !is_8bitdo_menu_axis(dev, axis);
+	const uint32_t *axis_map = binding.map;
+	uint8_t edges = 0;
+	const uint8_t assigned = can_split && !is_menu() ? 0 :
+		trigger_axis_edges(axis_map, axis, value, absinfo, input[dev].axis_edge[axis & 255], &edges);
+
+	const int64_t range = (int64_t)absinfo->maximum - absinfo->minimum + 1;
+	const int64_t center = absinfo->minimum + range / 2;
+	const int64_t threshold = range * cfg.dpad_threshold / 200;
+	if (!(assigned & 1) && value < center - threshold && (can_split || axis_has_negative_binding(dev, axis, axis_map)))
+		edges |= 1;
+	if (!(assigned & 2) && value > center + threshold &&
+		(!assigned || can_split || axis_has_button_binding(dev, KEY_EMU + (axis << 1) + 1, axis_map)))
+		edges |= 2;
+
+	return edges;
 }
 
 static int joy_analog_triggers(int dev, int axis, int value, const input_absinfo *absinfo)
@@ -6084,6 +6109,7 @@ int input_test(int getchar)
 								}
 
 								const int dpad_test = mapping && mapping_type <= 1 && mapping_button < -4;
+								if (mapping && mapping_type == 1 && ev.type == EV_ABS) absinfo.value = ev.value;
 								if (!noabs) input_cb(&ev, &absinfo, i);
 
 								// simulate digital directions from analog
@@ -6099,15 +6125,7 @@ int input_test(int getchar)
 									else
 									{
 										pai = &absinfo;
-										const int64_t range = (int64_t)absinfo.maximum - absinfo.minimum + 1;
-										const int64_t center = absinfo.minimum + (range / 2);
-										const int64_t treshold = (range * cfg.dpad_threshold) / 200;
-
-										if (!trigger_axis_edge(dev, ev.code, ev.value, &absinfo, input[dev].axis_edge[ev.code & 255], &axis_edge))
-										{
-											if (ev.value < center - treshold && axis_has_negative_binding(dev, ev.code)) axis_edge = 1;
-											if (ev.value > center + treshold) axis_edge = 2;
-										}
+										axis_edge = axis_button_edges(dev, ev.code, ev.value, &absinfo);
 									}
 
 									uint8_t last_state = input[dev].axis_edge[ev.code & 255];
