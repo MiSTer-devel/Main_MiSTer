@@ -127,6 +127,7 @@ static float last_vrr_rate = 0.0f;
 static uint32_t last_vrr_vfp = 0;
 static uint8_t edid[8*256] = {};
 static int edid_version = 0;
+static bool edid_current = false;
 static uint16_t raw_edid_mfg_id = 0;
 static bool raw_edid_mfg_id_valid = false;
 
@@ -1451,6 +1452,8 @@ int hdmi_has_int()
 
 static void hdmi_config_audio()
 {
+	if (hdmi_main_fd < 0) return;
+
 	// address, value
 	uint8_t init_data[] = {
 
@@ -1474,12 +1477,12 @@ static void hdmi_config_audio()
 
 		0x0D, 0b00010000,		// [4:0] I2S Bit (Word) Width for Right-Justified.
 		0x14, 0b00000010,		// [3:0] Audio Word Length. b0010 = 16 bits.
-		0x15, (uint8_t)((cfg.hdmi_audio_96k ? 0x80 : 0x00) | 0b0100000),	// I2S Sampling Rate [7:4]. b0000 = (44.1KHz). b0010 = 48KHz.
+		0x15, (uint8_t)((cfg.audio_96k_active ? 0x80 : 0x00) | 0b0100000),	// I2S Sampling Rate [7:4]. b0000 = (44.1KHz). b0010 = 48KHz.
 								// Input ID [3:1] b000 (0) = 24-bit RGB 444 or YCrCb 444 with Separate Syncs.
 
 		// Audio Clock Config
 		0x01, 0x00,				//
-		0x02, (uint8_t)(cfg.hdmi_audio_96k ? 0x30 : 0x18),	// Set N Value 12288/6144
+		0x02, (uint8_t)(cfg.audio_96k_active ? 0x30 : 0x18),	// Set N Value 12288/6144
 		0x03, 0x00,				//
 
 		0x07, 0x01,				//
@@ -1644,7 +1647,6 @@ static void hdmi_config_init()
 		if (res < 0) printf("i2c: write error (%02X %02X): %d\n", init_data[i], init_data[i + 1], res);
 	}
 
-	hdmi_config_audio();
 	hdmi_config_set_csc();
 }
 
@@ -1862,6 +1864,61 @@ static int is_edid_valid()
 	return is_edid_valid_buf(edid);
 }
 
+static bool edid_checksum_valid(const uint8_t *block)
+{
+	uint8_t sum = 0;
+	for (int i = 0; i < 128; i++) sum += block[i];
+	return !sum;
+}
+
+static bool edid_has_basic_audio()
+{
+	for (size_t i = 1; i <= edid[126] && i < sizeof(edid) / 128; i++)
+	{
+		const uint8_t *cta = edid + i * 128;
+		if (cta[0] == 2 && cta[1] >= 3 && (cta[3] & 0x40)) return true;
+	}
+	return false;
+}
+
+static bool cta_supports_96k(const uint8_t *cta)
+{
+	const int end = cta[2];
+	if (end < 4 || end > 127) return false;
+
+	bool supported = false;
+	for (int pos = 4; pos < end; )
+	{
+		const uint8_t tag = cta[pos++];
+		const int len = tag & 0x1f;
+		if (pos + len > end) return false;
+		const int start = pos;
+		pos += len;
+		if ((tag >> 5) != 1) continue;
+		if (len % 3) return false;
+
+		for (int j = start; j < pos; j += 3)
+		{
+			const uint8_t *sad = cta + j;
+			const bool stereo_pcm = (sad[0] >> 3) == 1 && (sad[0] & 7);
+			if (stereo_pcm && (sad[1] & 0x10) && (sad[2] & 1)) supported = true;
+		}
+	}
+	return supported;
+}
+
+static bool edid_supports_96k()
+{
+	if (!is_edid_valid() || !edid_checksum_valid(edid)) return false;
+
+	for (size_t i = 1; i <= edid[126] && i < sizeof(edid) / 128; i++)
+	{
+		const uint8_t *cta = edid + i * 128;
+		if (cta[0] == 2 && cta[1] >= 3 && edid_checksum_valid(cta) && cta_supports_96k(cta)) return true;
+	}
+	return false;
+}
+
 static void cache_raw_edid_mfg_id(const uint8_t *buf)
 {
 	raw_edid_mfg_id = (buf[0x08] << 8) | buf[0x09];
@@ -1903,6 +1960,7 @@ static bool read_edid_segment(uint8_t segment, uint8_t *buf)
 
 static int read_edid(bool force = false)
 {
+	if (force) edid_current = false;
 	if (hdmi_main_fd < 0 || hdmi_edid_fd < 0) return 0;
 	if (is_edid_valid() && !force) return 1;
 
@@ -1955,6 +2013,7 @@ static int read_edid(bool force = false)
 	for (uint8_t i = 1; i < blocks; i++) read_edid_segment(i, buf + (i * 256));
 
 	memcpy(edid, buf, sizeof(edid));
+	edid_current = true;
 
 	printf("EDID:\n");
 	uint8_t n = edid[126];
@@ -1993,7 +2052,7 @@ static int get_edid_vmode(vmode_custom_t *v)
 
 	if (cfg.dvi_mode == 2)
 	{
-		cfg.dvi_mode = (edid[0x80] == 2 && edid[0x81] == 3 && (edid[0x83] & 0x40)) ? 0 : 1;
+		cfg.dvi_mode = edid_has_basic_audio() ? 0 : 1;
 		if (cfg.dvi_mode == 1) printf("EDID: using DVI mode.\n");
 	}
 
@@ -2471,7 +2530,8 @@ struct dac_config {
 	char name[64];
 };
 
-static dac_config dac_configs[32];
+static constexpr int MAX_DAC_CONFIGS = 32;
+static dac_config dac_configs[MAX_DAC_CONFIGS];
 static int dac_config_count = 0;
 
 static void load_dac_file(const char *filename)
@@ -2485,7 +2545,7 @@ static void load_dac_file(const char *filename)
 
 	printf("Loading DAC configuration from %s\n", filename);
 
-	while ((line = FileReadLine(&reader)) && dac_config_count < 32) {
+	while ((line = FileReadLine(&reader))) {
 		// Skip comments and empty lines
 		if (line[0] == '#' || line[0] == '\n' || line[0] == '\r' || line[0] == '\0') continue;
 
@@ -2507,6 +2567,7 @@ static void load_dac_file(const char *filename)
 
 		// Parse mfg_id, hdmi_limited, hdmi_audio_96k
 		if (sscanf(line, "%x,%u,%u", &mfg, &limited, &audio_96k) >= 2) {
+			if (audio_96k > 1) audio_96k = 0;
 			// Parse composite_sync field (between comma3 and comma4)
 			if (comma4 - comma3 > 1) {
 				char csync_char = comma3[1];
@@ -2537,7 +2598,7 @@ static void load_dac_file(const char *filename)
 				}
 			}
 
-			if (!found) {
+			if (!found && dac_config_count < MAX_DAC_CONFIGS) {
 				dac_configs[dac_config_count].mfg_id = mfg;
 				dac_configs[dac_config_count].hdmi_limited = limited;
 				dac_configs[dac_config_count].hdmi_audio_96k = audio_96k;
@@ -2558,11 +2619,7 @@ static void load_dac_config()
 	// Try to load main DAC file
 	load_dac_file("dv_dac.txt");
 
-	// Load user DAC file (overrides/adds to main file)
-	load_dac_file("dv_dac_user.txt");
-
 	if (dac_config_count == 0) {
-		// If no files found, use built-in defaults
 		dac_configs[0].mfg_id = 0x48F4;
 		dac_configs[0].hdmi_limited = 0;
 		dac_configs[0].hdmi_audio_96k = 0;
@@ -2576,13 +2633,14 @@ static void load_dac_config()
 		strcpy(dac_configs[1].name, "Limited-range DAC (built-in)");
 
 		dac_config_count = 2;
-		printf("No DAC config files found, using built-in defaults\n");
+		printf("No entries in dv_dac.txt, using built-in defaults\n");
 	}
 
+	load_dac_file("dv_dac_user.txt");
 	printf("Total: %d DAC configurations loaded\n", dac_config_count);
 }
 
-static int should_auto_enable_direct_video()
+static const dac_config *find_dac_config()
 {
 	// Load DAC config on first call
 	static bool dac_config_loaded = false;
@@ -2590,9 +2648,6 @@ static int should_auto_enable_direct_video()
 		load_dac_config();
 		dac_config_loaded = true;
 	}
-
-	// Read EDID if not already valid
-	read_edid();
 
 	uint16_t mfg_id = 0;
 	if (is_edid_valid()) {
@@ -2602,36 +2657,27 @@ static int should_auto_enable_direct_video()
 		mfg_id = raw_edid_mfg_id;
 		printf("EDID: Invalid header, using raw manufacturer ID 0x%04X for DAC detection.\n", mfg_id);
 	} else {
-		return 0;
+		return nullptr;
 	}
 
 	// Check against known DACs from config
 	for (int i = 0; i < dac_config_count; i++) {
 		if (mfg_id == dac_configs[i].mfg_id) {
 			printf("EDID: Detected known DAC: %s\n", dac_configs[i].name);
-			printf("EDID: Auto-enabling direct video with hdmi_limited=%d, hdmi_audio_96k=%d\n",
-				dac_configs[i].hdmi_limited, dac_configs[i].hdmi_audio_96k);
-			cfg.hdmi_limited = dac_configs[i].hdmi_limited;
-			cfg.hdmi_audio_96k = dac_configs[i].hdmi_audio_96k;
-
-			// Set composite sync if specified
-			if (dac_configs[i].composite_sync >= 0) {
-				cfg.csync = dac_configs[i].composite_sync;
-				printf("EDID: Auto-setting composite_sync=%d\n", dac_configs[i].composite_sync);
-			} else {
-				printf("EDID: Composite sync setting deferred to MiSTer.ini\n");
-			}
-			return 1;
+			return &dac_configs[i];
 		}
 	}
 
-	// Not a known DAC, don't enable direct video
-	return 0;
+	return nullptr;
 }
 
 static void video_mode_load(bool keep_direct_video_auto = false)
 {
 	static bool direct_video_auto = false;
+	static uint8_t configured_dvi_mode;
+	if (keep_direct_video_auto) cfg.dvi_mode = configured_dvi_mode;
+	else configured_dvi_mode = cfg.dvi_mode;
+	const dac_config *dac = nullptr;
 
 	if (cfg.direct_video == 2)
 		direct_video_auto = true;
@@ -2640,13 +2686,14 @@ static void video_mode_load(bool keep_direct_video_auto = false)
 
 	// Auto-detect and enable direct video if configured
 	if (direct_video_auto) {
-		if (should_auto_enable_direct_video()) {
-			printf("Auto-enabling direct video for known DAC.\n");
-			// Enable direct video, preserve all other user settings
-			cfg.direct_video = 1;
-		} else {
-			// Not a DAC, use normal HDMI mode
-			cfg.direct_video = 0;
+		read_edid();
+		dac = find_dac_config();
+		cfg.direct_video = dac != nullptr;
+		if (dac) {
+			cfg.hdmi_limited = dac->hdmi_limited;
+			if (dac->composite_sync >= 0) cfg.csync = dac->composite_sync;
+			printf("EDID: Auto-enabling direct video with hdmi_limited=%d, composite_sync=%d\n",
+				cfg.hdmi_limited, cfg.csync);
 		}
 
 		// direct_video=2 resolves here, so refresh HDMI CSC with final mode.
@@ -2683,6 +2730,15 @@ static void video_mode_load(bool keep_direct_video_auto = false)
 			vmode_ntsc = store_custom_video_mode(cfg.video_conf_ntsc, &v_ntsc);
 		}
 	}
+
+	if (cfg.hdmi_audio_96k == HDMI_AUDIO_AUTO && edid_current && configured_dvi_mode != 1)
+	{
+		if (!dac) dac = find_dac_config();
+		const bool edid_96k = edid_supports_96k();
+		cfg.audio_96k_active = dac ? dac->hdmi_audio_96k && edid_checksum_valid(edid) : edid_96k;
+		if (edid_96k || cfg.audio_96k_active) cfg.dvi_mode = 0;
+	}
+	else cfg.audio_96k_active = cfg.hdmi_audio_96k == 1;
 }
 
 static void video_cfg_init()
@@ -2735,6 +2791,7 @@ void video_init()
 
 	hdmi_config_set_hdr();
 	video_mode_load();
+	hdmi_config_audio();
 
 	has_gamma = spi_uio_cmd(UIO_SET_GAMMA);
 
@@ -2755,6 +2812,12 @@ void video_reinit()
 	// so don't bounce a working link (some clones can't re-lock mid-operation)
 	if (edid_version == prev_ver && is_edid_valid())
 	{
+		if (cfg.hdmi_audio_96k == HDMI_AUDIO_AUTO && cfg.audio_96k_active)
+		{
+			cfg.audio_96k_active = false;
+			hdmi_config_audio();
+			user_io_send_buttons(1);
+		}
 		printf("*** Video re-init skipped: EDID unchanged.\n");
 		return;
 	}
@@ -2768,6 +2831,7 @@ void video_reinit()
 
 	support_FHD = 0;
 	video_mode_load(true);
+	hdmi_config_audio();
 
 	video_cfg_init();
 	video_set_mode(&v_def, 0);
@@ -3446,8 +3510,11 @@ void video_mode_adjust(bool force)
 	{
 		if (cfg_has_video_sections())
 		{
+			const bool audio_96k = cfg.audio_96k_active;
+			const bool dvi = cfg.dvi_mode == 1;
 			cfg_parse();
 			video_mode_load();
+			if (cfg.audio_96k_active != audio_96k || (cfg.dvi_mode == 1) != dvi) hdmi_config_audio();
 			user_io_send_buttons(1);
 		}
 
@@ -3457,6 +3524,7 @@ void video_mode_adjust(bool force)
 			hdmi_spd_config(0);
 			video_mode_load(true);
 			hdmi_config_init();
+			hdmi_config_audio();
 			hdmi_invalidate_mode_cache();
 			hdmi_config_set_hdr();
 			last_vrr_mode = 0xFF;

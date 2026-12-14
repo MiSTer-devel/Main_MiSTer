@@ -7,6 +7,8 @@
 
 #include <inttypes.h>
 
+constexpr uint8_t HDMI_AUDIO_AUTO = UINT8_MAX;
+
 //// type definitions ////
 typedef struct {
 	uint32_t keyrah_mode;
@@ -17,6 +19,7 @@ typedef struct {
 	uint8_t vga_scaler;
 	uint8_t vga_sog;
 	uint8_t hdmi_audio_96k;
+	bool audio_96k_active;
 	uint8_t dvi_mode;
 	uint8_t hdmi_limited;
 	uint8_t hdmi_cec;

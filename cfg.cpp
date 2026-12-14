@@ -328,6 +328,8 @@ static void ini_parse_numeric(const ini_var_t *var, const char *text, void *out)
 	else if (out_of_range) cfg_error("%s: \'%s\' out of range", var->name, text);
 	else if (invalid_format) cfg_error("%s: \'%s\' invalid format", var->name, text);
 
+	if (out == &cfg.hdmi_audio_96k && (out_of_range || endptr == text || *endptr)) return;
+
 	switch (var->type)
 	{
 	case HEX8:
@@ -625,6 +627,7 @@ void cfg_parse()
 	cfg.dpad_threshold = 50;
 	cfg.wheel_force = 50;
 	cfg.dvi_mode = 2;
+	cfg.hdmi_audio_96k = HDMI_AUDIO_AUTO;
 	cfg.lookahead = 1;
 	cfg.hdmi_cec_input_mode = 1;
 	cfg.hdmi_cec_power_on = 1;
@@ -709,7 +712,9 @@ void cfg_print()
 		switch (ini_vars[i].type)
 		{
 		case UINT8:
-			printf("  %s=%u\n", ini_vars[i].name, *(uint8_t*)ini_vars[i].var);
+			if (ini_vars[i].var == &cfg.hdmi_audio_96k && cfg.hdmi_audio_96k == HDMI_AUDIO_AUTO)
+				printf("  %s (automatic)\n", ini_vars[i].name);
+			else printf("  %s=%u\n", ini_vars[i].name, *(uint8_t*)ini_vars[i].var);
 			break;
 
 		case UINT16:
