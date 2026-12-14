@@ -13,10 +13,6 @@
 #include "next_scsi.h"
 #include "next_disk.h"
 
-// NeXTSTEP newfs(8) and BuildDisk issue thousands of synchronous 512-byte SCSI
-// WRITE commands.  Writing each 512B block directly to SD/ExFAT or CIFS causes
-// severe write amplification and multi-second stalls that can trip Mach's
-// scsi_timer.  Each HDD slot stages writes across up to 8 contiguous 64 KB runs.
 #define BLKSZ    512
 #define SLOTS    NEXT_DISK_SLOTS
 #define RUN_MAX  (64 * 1024)
@@ -40,9 +36,6 @@ struct slot
 static slot slots[SLOTS];
 static int  pending;
 
-// Commit one dirty run to storage.  Verify (st_dev, st_ino) on s->f->filp first;
-// if file_io reopened or rotated the handle since staging, fall back to a
-// synchronous pwrite64() on the captured path so data still lands safely.
 static void flush_run(int disk, run *r)
 {
 	slot *s = &slots[disk];
@@ -78,7 +71,6 @@ static void flush_overlap(int disk, uint64_t off, uint64_t len, run *keep)
 	}
 }
 
-// Drain all dirty runs for a unit in ascending byte-offset order.
 void next_disk_flush(int disk)
 {
 	if (disk < 0 || disk >= SLOTS) return;
@@ -113,8 +105,6 @@ void next_disk_poll(void)
 	}
 }
 
-// Only buffer writable raw/VHD file mounts (not CHD type == 2) whose write
-// stays strictly inside next_unit_bytes(disk), protecting any trailing VHD footer.
 static int can_buffer(int disk, fileTYPE *f, uint64_t off, int sz)
 {
 	slot *s = &slots[disk];
@@ -137,8 +127,6 @@ static int can_buffer(int disk, fileTYPE *f, uint64_t off, int sz)
 	return 1;
 }
 
-// Coalesce into an in-place subset or contiguous tail of an existing run;
-// otherwise flush any partially overlapping runs and claim a free or LRU slot.
 static void stage(int disk, uint64_t off, const uint8_t *data, uint32_t sz)
 {
 	slot *s = &slots[disk];
@@ -196,8 +184,6 @@ int next_disk_service(int disk, fileTYPE *f, int op, uint64_t lba, int sz, int a
 	uint64_t off = lba * BLKSZ;
 	if (op != 2)
 	{
-		// On reads, flush any dirty run overlapping the requested span plus
-		// user_io's read-ahead window, then defer to the standard SD read path.
 		flush_overlap(disk, off, (uint64_t)sz + 2ULL * UIO_BUFFER_SIZE, 0);
 		return 0;
 	}
