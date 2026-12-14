@@ -24,10 +24,6 @@ static uint32_t unit_blocks(unsigned unit)
 	return (b > 0xFFFFFFFFULL) ? 0xFFFFFFFFu : (uint32_t)b;
 }
 
-// Microsoft Fixed-VHD images store raw sectors followed by a single 512-byte
-// metadata footer ("conectix" magic, big-endian Disk Type == 2 at bytes 60..63).
-// Strip those 512 bytes from the exposed block capacity so READ CAPACITY and
-// guest disk labels cannot include or overwrite the VHD footer.
 static int has_fixed_vhd_footer(fileTYPE *f)
 {
 	if (!f || !f->opened() || f->size < 1024 || (f->size & 511)) return 0;
@@ -93,7 +89,6 @@ static int resp_inquiry(unsigned unit, int lun_nz, uint8_t *out)
 static int resp_capacity(unsigned unit, uint8_t *out)
 {
 	uint32_t blocks = unit_blocks(unit);
-	// Guard 0-block mounts so (blocks - 1) cannot underflow to 0xFFFFFFFF.
 	if (!blocks) return 0;
 	uint32_t last = blocks - 1;
 	out[0] = (uint8_t)(last >> 24); out[1] = (uint8_t)(last >> 16);
@@ -102,11 +97,6 @@ static int resp_capacity(unsigned unit, uint8_t *out)
 	return 8;
 }
 
-// NeXTSTEP's 4.3BSD UFS superblock stores cylinder count in a signed 16-bit
-// field (short fs_ncyl), so cylinder counts >= 32768 wrap negative in disk(8)
-// and newfs(8).  Scale heads x sectors/track across <2 GiB (4x32), <8 GiB (8x64),
-// and >=8 GiB (16x128) to keep cyl < 32768, and floor-divide (blocks / spc) so
-// cyl * heads * spt never exceeds the image's addressable block count.
 static void geom_for_blocks(uint32_t blocks, uint32_t *cyl_out, uint8_t *heads_out, uint8_t *spt_out)
 {
 	uint8_t heads = 4;
@@ -143,7 +133,7 @@ static int page_bytes(unsigned unit, uint8_t page, uint8_t *o)
 	case 0x01:
 		o[0] = 0x01; o[1] = 0x02; o[3] = 0x1B;
 		return 4;
-	case 0x02: // Disconnect-Reconnect page (queried by NeXTSTEP disk/sd driver)
+	case 0x02:
 		o[0] = 0x02; o[1] = 0x0E; o[2] = 0x80; o[3] = 0x80;
 		return 16;
 	case 0x03:
@@ -155,7 +145,7 @@ static int page_bytes(unsigned unit, uint8_t page, uint8_t *o)
 		o[2] = (uint8_t)(cyl >> 16); o[3] = (uint8_t)(cyl >> 8); o[4] = (uint8_t)cyl;
 		o[5] = heads;
 		return 20;
-	case 0x08: // Caching page (HDD only; WCE=1 bit 2)
+	case 0x08:
 		if (unit_is_cd(unit)) return 0;
 		o[0] = 0x08; o[1] = 0x0A; o[2] = 0x04;
 		return 12;
@@ -173,7 +163,6 @@ static int page_bytes(unsigned unit, uint8_t page, uint8_t *o)
 	}
 }
 
-// Build MODE SENSE (6) (ten=0, 4-byte header) or MODE SENSE (10) (ten=1, 8-byte header).
 static int resp_mode_sense(unsigned unit, int dbd, uint8_t cdb2, int ten, uint8_t *out)
 {
 	uint8_t page = cdb2 & 0x3F;
@@ -214,7 +203,6 @@ static int resp_mode_sense(unsigned unit, int dbd, uint8_t cdb2, int ten, uint8_
 	if (!dbd)
 	{
 		uint8_t *bd = out + hdr_base;
-		// SCSI-2 8-byte block descriptors have a 24-bit block count; clamp at 0xFFFFFF.
 		uint32_t bd_blocks = (blocks > 0xFFFFFFu) ? 0xFFFFFFu : blocks;
 		bd[1] = (uint8_t)(bd_blocks >> 16);
 		bd[2] = (uint8_t)(bd_blocks >> 8);
@@ -224,8 +212,6 @@ static int resp_mode_sense(unsigned unit, int dbd, uint8_t cdb2, int ten, uint8_
 	return len;
 }
 
-// READ DEFECT DATA (10) (0x37): return an empty 4-byte defect-list header
-// echoing the requested defect-list format (cdb2[4:0]) for disk(8) formatting.
 static int resp_defect_data(unsigned unit, uint8_t fmt, uint8_t *out)
 {
 	if (unit_is_cd(unit)) return 0;
