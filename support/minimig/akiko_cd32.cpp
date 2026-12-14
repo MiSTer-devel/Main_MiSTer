@@ -165,6 +165,12 @@ typedef enum {
 static cd_media_level_t cd_media_level = CD_MEDIA_UNKNOWN;
 static bool     cd_media_push_pending = false;
 static bool     cd_media_event        = false;
+
+// Allow the CD32 boot ROM to initialize before reporting disc presence.
+// Premature disc detection can cause loader memory allocation failures
+// (e.g. Super Stardust). WinUAE uses a similar delayed insertion mechanism.
+#define AKIKO_BOOT_INSERT_DELAY_US 5000000
+static uint64_t cd_boot_insert_ready_us = 0;
 // Mounting a disc while one is already in swaps it with no removal in between,
 // which no physical drive can do - the tray has to open. A guest is told
 // present, then present again, and that is not a media change, so AmigaOS
@@ -1431,6 +1437,8 @@ void akiko_cd32_set_cd_path(const char *path)
 
 static void akiko_guest_reset(void)
 {
+	cd_boot_insert_ready_us = cd32_active() && cd_is_mounted()
+		? akiko_now_us() + AKIKO_BOOT_INSERT_DELAY_US : 0;
 	cd_initialized   = 0;
 	cd_paused        = 0;
 	cd_playing       = 0;
@@ -1457,6 +1465,8 @@ static void akiko_guest_reset(void)
 
 void akiko_cd32_init(void)
 {
+	cd_boot_insert_ready_us = cd32_active() && cd_is_mounted()
+		? akiko_now_us() + AKIKO_BOOT_INSERT_DELAY_US : 0;
 	cd_initialized   = 0;
 	cd_paused        = 0;
 	cd_playing       = 0;
@@ -1517,7 +1527,8 @@ static void akiko_diag(const char *fmt, ...)
 void akiko_cd32_poll(void)
 {
 	const bool mounted = cd32_active() && cd_is_mounted();
-	const cd_media_level_t level = mounted ? CD_MEDIA_PRESENT : CD_MEDIA_ABSENT;
+	const bool visible = mounted && akiko_now_us() >= cd_boot_insert_ready_us;
+	const cd_media_level_t level = visible ? CD_MEDIA_PRESENT : CD_MEDIA_ABSENT;
 
 	if (level != cd_media_level || cd_media_event) {
 		const bool swap = cd_media_event && (level == CD_MEDIA_PRESENT)
