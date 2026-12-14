@@ -128,6 +128,7 @@ static uint32_t last_vrr_vfp = 0;
 static uint8_t edid[8*256] = {};
 static int edid_version = 0;
 static bool edid_current = false;
+static bool hdmi_audio_auto = false;
 static uint16_t raw_edid_mfg_id = 0;
 static bool raw_edid_mfg_id_valid = false;
 
@@ -1477,12 +1478,12 @@ static void hdmi_config_audio()
 
 		0x0D, 0b00010000,		// [4:0] I2S Bit (Word) Width for Right-Justified.
 		0x14, 0b00000010,		// [3:0] Audio Word Length. b0010 = 16 bits.
-		0x15, (uint8_t)((cfg.audio_96k_active ? 0x80 : 0x00) | 0b0100000),	// I2S Sampling Rate [7:4]. b0000 = (44.1KHz). b0010 = 48KHz.
+		0x15, (uint8_t)((cfg.hdmi_audio_96k ? 0x80 : 0x00) | 0b0100000),	// I2S Sampling Rate [7:4]. b0000 = (44.1KHz). b0010 = 48KHz.
 								// Input ID [3:1] b000 (0) = 24-bit RGB 444 or YCrCb 444 with Separate Syncs.
 
 		// Audio Clock Config
 		0x01, 0x00,				//
-		0x02, (uint8_t)(cfg.audio_96k_active ? 0x30 : 0x18),	// Set N Value 12288/6144
+		0x02, (uint8_t)(cfg.hdmi_audio_96k ? 0x30 : 0x18),	// Set N Value 12288/6144
 		0x03, 0x00,				//
 
 		0x07, 0x01,				//
@@ -2671,18 +2672,19 @@ static const dac_config *find_dac_config()
 	return nullptr;
 }
 
-static void video_mode_load(bool keep_direct_video_auto = false)
+static void video_mode_load(bool keep_config = false)
 {
 	static bool direct_video_auto = false;
 	static uint8_t configured_dvi_mode;
-	if (keep_direct_video_auto) cfg.dvi_mode = configured_dvi_mode;
-	else configured_dvi_mode = cfg.dvi_mode;
 	const dac_config *dac = nullptr;
 
-	if (cfg.direct_video == 2)
-		direct_video_auto = true;
-	else if (!keep_direct_video_auto)
-		direct_video_auto = false;
+	if (keep_config) cfg.dvi_mode = configured_dvi_mode;
+	else
+	{
+		configured_dvi_mode = cfg.dvi_mode;
+		direct_video_auto = cfg.direct_video == 2;
+		hdmi_audio_auto = cfg.hdmi_audio_96k == HDMI_AUDIO_AUTO;
+	}
 
 	// Auto-detect and enable direct video if configured
 	if (direct_video_auto) {
@@ -2731,14 +2733,14 @@ static void video_mode_load(bool keep_direct_video_auto = false)
 		}
 	}
 
-	if (cfg.hdmi_audio_96k == HDMI_AUDIO_AUTO && edid_current && configured_dvi_mode != 1)
-	{
-		if (!dac) dac = find_dac_config();
-		const bool edid_96k = edid_supports_96k();
-		cfg.audio_96k_active = dac ? dac->hdmi_audio_96k && edid_checksum_valid(edid) : edid_96k;
-		if (edid_96k || cfg.audio_96k_active) cfg.dvi_mode = 0;
-	}
-	else cfg.audio_96k_active = cfg.hdmi_audio_96k == 1;
+	if (!hdmi_audio_auto) return;
+	cfg.hdmi_audio_96k = 0;
+	if (!edid_current || configured_dvi_mode == 1) return;
+
+	if (!dac) dac = find_dac_config();
+	const bool edid_96k = edid_supports_96k();
+	cfg.hdmi_audio_96k = dac ? dac->hdmi_audio_96k && edid_checksum_valid(edid) : edid_96k;
+	if (edid_96k || cfg.hdmi_audio_96k) cfg.dvi_mode = 0;
 }
 
 static void video_cfg_init()
@@ -2812,9 +2814,9 @@ void video_reinit()
 	// so don't bounce a working link (some clones can't re-lock mid-operation)
 	if (edid_version == prev_ver && is_edid_valid())
 	{
-		if (cfg.hdmi_audio_96k == HDMI_AUDIO_AUTO && cfg.audio_96k_active)
+		if (hdmi_audio_auto && cfg.hdmi_audio_96k)
 		{
-			cfg.audio_96k_active = false;
+			cfg.hdmi_audio_96k = 0;
 			hdmi_config_audio();
 			user_io_send_buttons(1);
 		}
@@ -3510,11 +3512,11 @@ void video_mode_adjust(bool force)
 	{
 		if (cfg_has_video_sections())
 		{
-			const bool audio_96k = cfg.audio_96k_active;
+			const bool audio_96k = cfg.hdmi_audio_96k;
 			const bool dvi = cfg.dvi_mode == 1;
 			cfg_parse();
 			video_mode_load();
-			if (cfg.audio_96k_active != audio_96k || (cfg.dvi_mode == 1) != dvi) hdmi_config_audio();
+			if (cfg.hdmi_audio_96k != audio_96k || (cfg.dvi_mode == 1) != dvi) hdmi_config_audio();
 			user_io_send_buttons(1);
 		}
 

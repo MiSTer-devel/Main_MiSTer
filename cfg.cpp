@@ -712,9 +712,7 @@ void cfg_print()
 		switch (ini_vars[i].type)
 		{
 		case UINT8:
-			if (ini_vars[i].var == &cfg.hdmi_audio_96k && cfg.hdmi_audio_96k == HDMI_AUDIO_AUTO)
-				printf("  %s (automatic)\n", ini_vars[i].name);
-			else printf("  %s=%u\n", ini_vars[i].name, *(uint8_t*)ini_vars[i].var);
+			printf("  %s=%u\n", ini_vars[i].name, *(uint8_t*)ini_vars[i].var);
 			break;
 
 		case UINT16:
