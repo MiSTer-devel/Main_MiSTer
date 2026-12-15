@@ -42,6 +42,11 @@ static int has_fixed_vhd_footer(fileTYPE *f)
 int next_mount_hook(int index, const char *name, fileTYPE *f, int *writable)
 {
 	if (!is_next()) return 1;
+	if (index == NEXT_MO_SLOT)
+	{
+		next_mo_mount(f, *writable);
+		return 1;
+	}
 	if (index == NEXT_CDROM_SLOT)
 	{
 		if (next_cdrom_mount(index, name) != NEXT_CDROM_HANDLED)
@@ -68,6 +73,7 @@ void next_unmount(int index)
 {
 	if (!is_next()) return;
 	if (index == NEXT_CDROM_SLOT) next_cdrom_unmount(index);
+	if (index == NEXT_MO_SLOT) next_mo_unmount();
 	if (index >= 0 && index < NEXT_SCSI_UNITS) unit_size[index] = 0;
 }
 
@@ -304,11 +310,33 @@ int next_sd_service(int disk, fileTYPE *, int op, uint64_t lba, int sz, int ack)
 			spi_w(UIO_SECTOR_WR | ack);
 			spi_block_read(buf, user_io_get_width(), sz);
 			DisableIO();
-			next_mo_command(lba, buf, sz);
+			next_mo_command((uint32_t)lba, buf, sz);
 		}
 		else if (op & 1)
 		{
-			next_mo_fill(lba, buf, sz);
+			next_mo_fill((uint32_t)lba, buf, sz);
+			EnableIO();
+			spi_w(UIO_SECTOR_RD | ack);
+			spi_block_write(buf, user_io_get_width(), sz);
+			DisableIO();
+		}
+		else return -1;
+		return 1;
+	}
+
+	if (disk == NEXT_MO_SLOT && next_mo_raw_active())
+	{
+		if (op == 2)
+		{
+			EnableIO();
+			spi_w(UIO_SECTOR_WR | ack);
+			spi_block_read(buf, user_io_get_width(), sz);
+			DisableIO();
+			next_mo_write(lba, buf, sz);
+		}
+		else if (op & 1)
+		{
+			next_mo_read(lba, buf, sz);
 			EnableIO();
 			spi_w(UIO_SECTOR_RD | ack);
 			spi_block_write(buf, user_io_get_width(), sz);
