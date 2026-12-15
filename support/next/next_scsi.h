@@ -12,8 +12,8 @@ int  next_mount_hook(int index, const char *name, fileTYPE *f, int *writable);
 void next_unmount(int index);
 int  next_sd_service(int disk, fileTYPE *f, int op, uint64_t lba, int sz, int ack);
 void next_scsi_window_fill(uint32_t lba, uint8_t *buf, int sz);
+void next_scsi_window_cmd(uint32_t lba, const uint8_t *buf, int sz);
 
 char is_next();
-
 
 #endif
