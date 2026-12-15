@@ -35,6 +35,7 @@ struct VideoInfo
 extern VideoInfo current_video_info;
 
 bool  video_is_direct();
+bool  video_audio_96k();
 
 void  video_init();
 void  video_poll();

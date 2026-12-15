@@ -7,7 +7,7 @@
 
 #include <inttypes.h>
 
-constexpr uint8_t HDMI_AUDIO_AUTO = UINT8_MAX;
+constexpr uint8_t HDMI_AUDIO_AUTO = 2;
 
 //// type definitions ////
 typedef struct {
