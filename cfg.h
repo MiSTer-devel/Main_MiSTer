@@ -7,6 +7,8 @@
 
 #include <inttypes.h>
 
+constexpr uint8_t HDMI_AUDIO_AUTO = 2;
+
 //// type definitions ////
 typedef struct {
 	uint32_t keyrah_mode;

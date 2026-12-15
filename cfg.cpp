@@ -49,7 +49,7 @@ static const ini_var_t ini_vars[] =
 	{ "VIDEO_MODE_NTSC", (void*)(cfg.video_conf_ntsc), STRING, 0, sizeof(cfg.video_conf_ntsc) - 1 },
 	{ "VIDEO_INFO", (void*)(&(cfg.video_info)), UINT8, 0, 10 },
 	{ "VSYNC_ADJUST", (void*)(&(cfg.vsync_adjust)), UINT8, 0, 2 },
-	{ "HDMI_AUDIO_96K", (void*)(&(cfg.hdmi_audio_96k)), UINT8, 0, 1 },
+	{ "HDMI_AUDIO_96K", (void*)(&(cfg.hdmi_audio_96k)), UINT8, 0, HDMI_AUDIO_AUTO },
 	{ "DVI_MODE", (void*)(&(cfg.dvi_mode)), UINT8, 0, 1 },
 	{ "HDMI_LIMITED", (void*)(&(cfg.hdmi_limited)), UINT8, 0, 2 },
 	{ "HDMI_CEC", (void*)(&(cfg.hdmi_cec)), UINT8, 0, 1 },
@@ -625,6 +625,7 @@ void cfg_parse()
 	cfg.dpad_threshold = 50;
 	cfg.wheel_force = 50;
 	cfg.dvi_mode = 2;
+	cfg.hdmi_audio_96k = HDMI_AUDIO_AUTO;
 	cfg.lookahead = 1;
 	cfg.hdmi_cec_input_mode = 1;
 	cfg.hdmi_cec_power_on = 1;
