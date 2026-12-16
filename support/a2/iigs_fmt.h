@@ -102,6 +102,7 @@ A2SectorOrder a2_resolve_525_order(const uint8_t *image, size_t size, const char
 void a2_dos_to_prodos(uint8_t *dst, const uint8_t *src);
 void a2_prodos_to_dos(uint8_t *dst, const uint8_t *src);
 void a2_dos_track_to_prodos(uint8_t *dst, const uint8_t *src);
+int  a2_dos_sector_to_prodos(int dos_file_sector);
 
 // ---- 5.25" 6-and-2 GCR (DSK <-> NIB) ----
 // dsk is 143360 bytes in DOS order; nib is 232960 bytes. Ported from the live
@@ -135,8 +136,14 @@ int a2_woz_track_for_lba(const uint8_t *woz, size_t woz_size, uint32_t lba);
 // 3.5": decode one track into po (819200); reports the ProDOS block range written.
 int a2_woz35_decode_track(const uint8_t *woz, size_t woz_size, int track, uint8_t *po,
                           int *base_block, int *block_count);
+// Per-track masked variants: write into compact track_out (<= 12*512 for 3.5", 4096 for 5.25")
+// and report bitmask of sectors whose address & data checksums decoded cleanly.
+int a2_woz35_decode_track_masked(const uint8_t *woz, size_t woz_size, int track, uint8_t *track_out,
+                                 int *base_block, int *block_count, uint16_t *valid_mask);
 // 5.25": decode one track into dsk (143360) at track*4096 (16 sectors, DOS order).
 int a2_woz525_decode_track(const uint8_t *woz, size_t woz_size, int track, uint8_t *dsk);
+int a2_woz525_decode_track_masked(const uint8_t *woz, size_t woz_size, int track,
+                                  uint8_t *track_out, uint16_t *valid_mask);
 
 #ifdef __cplusplus
 }
