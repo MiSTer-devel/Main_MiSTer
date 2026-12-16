@@ -5,6 +5,7 @@
 #include "../../spi.h"
 #include "../../file_io.h"
 #include "next_scsi.h"
+#include "next_disk.h"
 #include "next_enet.h"
 #include "next_cdrom.h"
 #include "next_mo.h"
@@ -15,6 +16,11 @@ static uint8_t  unit_ro[NEXT_SCSI_UNITS];
 static int unit_is_cd(unsigned unit)
 {
 	return unit == NEXT_CDROM_SLOT;
+}
+
+uint64_t next_unit_bytes(unsigned unit)
+{
+	return (unit < NEXT_SCSI_UNITS) ? unit_size[unit] : 0;
 }
 
 static uint32_t unit_blocks(unsigned unit)
@@ -42,6 +48,7 @@ static int has_fixed_vhd_footer(fileTYPE *f)
 int next_mount_hook(int index, const char *name, fileTYPE *f, int *writable)
 {
 	if (!is_next()) return 1;
+	next_disk_flush(index);
 	if (index == NEXT_MO_SLOT)
 	{
 		next_mo_mount(f, *writable);
@@ -72,6 +79,7 @@ int next_mount_hook(int index, const char *name, fileTYPE *f, int *writable)
 void next_unmount(int index)
 {
 	if (!is_next()) return;
+	next_disk_flush(index);
 	if (index == NEXT_CDROM_SLOT) next_cdrom_unmount(index);
 	if (index == NEXT_MO_SLOT) next_mo_unmount();
 	if (index >= 0 && index < NEXT_SCSI_UNITS) unit_size[index] = 0;
@@ -270,15 +278,30 @@ void next_scsi_window_cmd(uint32_t lba, const uint8_t *buf, int sz)
 {
 	unsigned unit = (lba >> 20) & 0xF;
 	uint8_t  op   = (uint8_t)(lba >> 8);
-	if (op == 0x35) return;
+	if (op == 0x35)
+	{
+		next_disk_flush((int)unit);
+		return;
+	}
 	if (unit_is_cd(unit)) next_cdrom_command(lba, buf, sz);
 }
 
-int next_sd_service(int disk, fileTYPE *, int op, uint64_t lba, int sz, int ack)
+static void next_poll(void)
+{
+	next_disk_poll();
+	next_enet_poll();
+}
+
+int next_sd_service(int disk, fileTYPE *f, int op, uint64_t lba, int sz, int ack)
 {
 	lba = (uint32_t)lba;
 	static uint8_t buf[4096];
-	if (!is_next() || sz > (int)sizeof(buf)) return 0;
+	if (!is_next()) return 0;
+
+	if (disk >= 0 && disk < NEXT_DISK_SLOTS && lba < NEXT_WIN_BASE)
+		return next_disk_service(disk, f, op, lba, sz, ack);
+
+	if (sz > (int)sizeof(buf)) return 0;
 
 	if (disk == NEXT_CDROM_SLOT && lba >= NEXT_WIN_BASE)
 	{
@@ -372,7 +395,7 @@ char is_next()
 		if (type == 1)
 		{
 			sd_service = next_sd_service;
-			core_poll = next_enet_poll;
+			core_poll = next_poll;
 		}
 	}
 	return type == 1;
