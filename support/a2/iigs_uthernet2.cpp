@@ -40,6 +40,7 @@ extern int  a2065_mode_available(int mode);
 
 #define U2_DDR_BASE   0x1FF00000UL   // shared with the other cores' Ethernet bridges
 
+#define OPT_SLOT_V2   "[61:59]"
 #define OPT_SLOT      "[28:27]"
 #define OPT_NET       "[30:29]"
 
@@ -171,7 +172,10 @@ char is_iigs()
 
 void iigs_uthernet2_poll(void)
 {
-	int slot = is_iigs() ? (int)(user_io_status_get(OPT_SLOT) & 3) : 0;
+	static const int slot_map[8] = { 0, 3, 4, 1, 2, 5, 0, 0 };
+	int opt_v2 = is_iigs() ? (int)(user_io_status_get(OPT_SLOT_V2) & 7) : 0;
+	int opt_v1 = is_iigs() ? (int)(user_io_status_get(OPT_SLOT) & 3) : 0;
+	int slot = opt_v2 ? slot_map[opt_v2] : (opt_v1 ? slot_map[opt_v1] : 0);
 	if (!slot)
 	{
 		if (card_up)
@@ -193,7 +197,7 @@ void iigs_uthernet2_poll(void)
 	if (!card_up)
 	{
 		card_up = 1;
-		printf("IIgs Uthernet II: card up in slot %d\n", slot == 1 ? 3 : 4);
+		printf("IIgs Uthernet II: card up in slot %d\n", slot);
 	}
 
 	uint8_t mac[6];
