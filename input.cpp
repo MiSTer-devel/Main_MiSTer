@@ -3138,7 +3138,17 @@ static void input_cb(struct input_event *ev, struct input_absinfo *absinfo, int 
 
 		if (assign_btn)
 		{
-			for (uint8_t i = 0; i < (sizeof(cfg.player_controller) / sizeof(cfg.player_controller[0])); i++)
+			for (int n = 0; n < 8; n++)
+			{
+				if (!cfg.player_controller[0][n][0]) break;
+
+				if (strcasestr(input[dev].id, cfg.player_controller[0][n]) || strcasestr(input[dev].sysfs, cfg.player_controller[0][n]) || strcasestr(get_unique_mapping(dev, 1), cfg.player_controller[0][n]))
+				{
+					input[dev].osd_only = 1;
+					break;
+				}
+			}
+			for (uint8_t i = 1; i < (sizeof(cfg.player_controller) / sizeof(cfg.player_controller[0])); i++)
 			{
 				for (int n = 0; n < 8; n++)
 				{
@@ -3146,25 +3156,25 @@ static void input_cb(struct input_event *ev, struct input_absinfo *absinfo, int 
 
 					if (strcasestr(input[dev].id, cfg.player_controller[i][n]))
 					{
-						assign_player(dev, i + 1, 1);
+						assign_player(dev, i, 1);
 						break;
 					}
 
 					if (strcasestr(input[dev].sysfs, cfg.player_controller[i][n]))
 					{
-						assign_player(dev, i + 1, 1);
+						assign_player(dev, i, 1);
 						break;
 					}
 
 					if (strcasestr(get_unique_mapping(dev, 1), cfg.player_controller[i][n]))
 					{
-						assign_player(dev, i + 1, 1);
+						assign_player(dev, i, 1);
 						break;
 					}
 				}
 			}
 
-			if (!input[dev].num)
+			if ((!input[dev].num) && (!input[dev].osd_only))
 			{
 				for (uint8_t num = 1; num < NUMDEV + 1; num++)
 				{
@@ -3382,7 +3392,7 @@ static void input_cb(struct input_event *ev, struct input_absinfo *absinfo, int 
 						}
 					}
 				}
-				else
+				else if (!input[dev].osd_only)
 				{
 					if (mouse_emu)
 					{
