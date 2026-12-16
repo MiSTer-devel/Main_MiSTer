@@ -890,7 +890,8 @@ void minimig_ConfigCPU(unsigned char cpu)
 void minimig_ConfigChipset(mm_configTYPE *config)
 {
 	unsigned char chipset = config->cdtv_drive.cfg ? (config->chipset | CONFIG_CDTV) : (config->chipset & ~CONFIG_CDTV);
-	spi_uio_cmd8(UIO_MM2_CHIP, chipset & 0x3f);
+	chipset = config->cd32_drive.cfg ? (chipset | CONFIG_CD32) : (chipset & ~CONFIG_CD32);
+	spi_uio_cmd8(UIO_MM2_CHIP, chipset & 0x7f);
 }
 
 void minimig_ConfigFloppy(unsigned char drives, unsigned char speed)
