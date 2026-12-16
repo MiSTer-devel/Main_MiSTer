@@ -143,6 +143,7 @@ static void open_link(int mode)
 		break;
 	case NB_MODE_ETH1:
 		iface = "eth1";
+		promisc = 1;   // guest MAC differs from eth1's MAC: promiscuous plus BPF
 		break;
 	case NB_MODE_MACVLAN:
 		if (!mac_known) return;    // needs the guest MAC to create the child
@@ -173,7 +174,8 @@ static void open_link(int mode)
 		while (ethernet_recv_nb(scratch, MAX_FRAME) > 0) ;
 	}
 
-	if (mode == NB_MODE_ETH0 && mac_known)
+	// NeXT NICs have no hardware multicast hash filter: keep unicast+bcast BPF
+	if ((mode == NB_MODE_ETH0 || mode == NB_MODE_ETH1) && mac_known)
 		ethernet_set_mac_filter(guest_mac);
 
 	printf("[next-enet] bridge up on %s (mode %d)\n", iface, mode);
@@ -247,7 +249,7 @@ void next_enet_poll(void)
 		mac_known = 1;
 		printf("[next-enet] guest MAC %02X:%02X:%02X:%02X:%02X:%02X\n",
 		       m[0], m[1], m[2], m[3], m[4], m[5]);
-		if (link_open && cur_mode == NB_MODE_ETH0)
+		if (link_open && (cur_mode == NB_MODE_ETH0 || cur_mode == NB_MODE_ETH1))
 			ethernet_set_mac_filter(guest_mac);
 	}
 

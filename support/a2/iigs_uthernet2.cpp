@@ -30,7 +30,7 @@ extern int  ethernet_open(const char *iface, int promiscuous);
 extern void ethernet_close(void);
 extern void ethernet_send(const uint8_t *frame, int len);
 extern int  ethernet_recv_nb(uint8_t *buf, int maxlen);
-extern int  ethernet_set_mac_filter(const uint8_t *mac);
+extern int  ethernet_set_mac_filter_mcast(const uint8_t *mac);
 extern int  ethernet_macvlan_create(const char *parent, const char *name, const uint8_t *mac);
 extern void ethernet_macvlan_delete(const char *name);
 extern void ethernet_dhcpcd_deny(const char *iface);
@@ -153,7 +153,8 @@ static void open_link(int mode, const uint8_t *mac)
 
 	uint8_t scratch[2048];
 	while (ethernet_recv_nb(scratch, sizeof scratch) > 0) {}
-	if (promisc) ethernet_set_mac_filter(mac);
+	// pass group addresses through BPF so W5100 S0_MR.MF controls multicast
+	if (promisc) ethernet_set_mac_filter_mcast(mac);
 	printf("IIgs Uthernet II: network up on %s, IIgs MAC %02X:%02X:%02X:%02X:%02X:%02X\n",
 	       iface, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 }
