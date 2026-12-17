@@ -3111,7 +3111,7 @@ static void input_cb(struct input_event *ev, struct input_absinfo *absinfo, int 
 	}
 
 	const bool misc1_event = ev->type == EV_KEY && input[dev].misc1 && ev->code == input[dev].misc1;
-	if (!input[dev].num)
+	if ((!input[dev].num) && (!input[dev].osd_only))
 	{
 		bool assign_btn = ((input[dev].quirk == QUIRK_PDSP || input[dev].quirk == QUIRK_MSSP) && (ev->type == EV_REL || ev->type == EV_KEY));
 		assign_btn |= (input[dev].quirk == QUIRK_LIGHTGUN_MOUSE && ev->type == EV_KEY && ev->value == 1 && ev->code == BTN_MOUSE);
