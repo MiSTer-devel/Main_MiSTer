@@ -119,7 +119,7 @@ static int finish_mount(const char *src)
 	{
 		cd.data_soff = layout_data_off(cd.toc.tracks[cd.trk].type == TT_MODE2,
 		                               cd.toc.tracks[cd.trk].sector_size);
-		cd.sectors   = (uint64_t)(cd.toc.tracks[cd.trk].end - cd.toc.tracks[cd.trk].start);
+		cd.sectors   = (uint64_t)cd.toc.end;
 	}
 	cd.aframe_lba = -1;
 	build_toc();
@@ -398,14 +398,16 @@ void next_cdrom_fill(int index, uint64_t lba, uint8_t *buf, int sz)
 	    cd.toc.tracks[cd.trk].sector_size == 2048 && cd.data_soff == 0)
 	{
 		cd_track_t *k = &cd.toc.tracks[cd.trk];
-		uint64_t byte_pos = lba * 512ULL;
-		uint64_t end      = cd.sectors * 2048ULL;
-		if (byte_pos >= end) return;
-		int n = (end - byte_pos < (uint64_t)sz) ? (int)(end - byte_pos) : sz;
-		diskled_on();
-		uint64_t src = (uint64_t)(k->start + k->offset) * 2048ULL + byte_pos;
-		if (FileSeek(&k->f, src, SEEK_SET)) FileReadAdv(&k->f, buf, n);
-		return;
+		uint64_t byte_pos   = lba * 512ULL;
+		uint64_t trk_start  = (uint64_t)k->start * 2048ULL;
+		uint64_t trk_end    = (uint64_t)k->end * 2048ULL;
+		if (byte_pos >= trk_start && byte_pos + (uint64_t)sz <= trk_end)
+		{
+			diskled_on();
+			uint64_t src = (uint64_t)((int64_t)k->offset * 2048LL + (int64_t)byte_pos);
+			if (FileSeek(&k->f, src, SEEK_SET)) FileReadAdv(&k->f, buf, sz);
+			return;
+		}
 	}
 
 	for (int pos = 0; pos < sz; pos += 512, lba++)
@@ -418,9 +420,10 @@ void next_cdrom_fill(int index, uint64_t lba, uint8_t *buf, int sz)
 		if (cd.trk < 0) break;
 
 		cd_track_t *k = &cd.toc.tracks[cd.trk];
+		if (cd_lba < (uint64_t)k->start || cd_lba >= (uint64_t)k->end) continue;
 		if (cd.is_chd)
 		{
-			int chd_lba = (int)cd_lba + k->start + k->offset;
+			int chd_lba = (int)cd_lba + k->offset;
 			if (mister_chd_read_sector(cd.toc.chd_f, chd_lba, 0, cd.data_soff + off,
 			                           512, buf + pos, cd.hunkbuf, &cd.hunknum) != CHDERR_NONE)
 				memset(buf + pos, 0, 512);
@@ -428,7 +431,7 @@ void next_cdrom_fill(int index, uint64_t lba, uint8_t *buf, int sz)
 		else
 		{
 			diskled_on();
-			uint64_t src_frame = (uint64_t)((int)cd_lba + k->start + k->offset);
+			uint64_t src_frame = (uint64_t)((int)cd_lba + k->offset);
 			if (FileSeek(&k->f, src_frame * k->sector_size + cd.data_soff + off, SEEK_SET))
 				FileReadAdv(&k->f, buf + pos, 512);
 		}

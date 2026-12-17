@@ -51,7 +51,7 @@ int next_mount_hook(int index, const char *name, fileTYPE *f, int *writable)
 	next_disk_flush(index);
 	if (index == NEXT_MO_SLOT)
 	{
-		next_mo_mount(f, *writable);
+		next_mo_mount(name, f, *writable);
 		return 1;
 	}
 	if (index == NEXT_CDROM_SLOT)
@@ -289,6 +289,7 @@ void next_scsi_window_cmd(uint32_t lba, const uint8_t *buf, int sz)
 static void next_poll(void)
 {
 	next_disk_poll();
+	next_mo_poll();
 	next_enet_poll();
 }
 
