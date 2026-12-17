@@ -30,6 +30,7 @@ struct slot
 	fileTYPE      *f;
 	dev_t          dev;
 	ino_t          ino;
+	int            fd_plus1;
 	char           path[1024];
 };
 
@@ -46,19 +47,28 @@ static void flush_run(int disk, run *r)
 	pending--;
 	diskled_on();
 
-	int ok;
+	int ok = 0;
 	struct stat64 st;
-	if (s->f->filp && !fstat64(fileno(s->f->filp), &st) && st.st_dev == s->dev && st.st_ino == s->ino)
+	if (s->f && s->f->filp && !fstat64(fileno(s->f->filp), &st) && st.st_dev == s->dev && st.st_ino == s->ino)
 	{
 		ok = FileSeek(s->f, r->off, SEEK_SET) && FileWriteAdv(s->f, r->data, len) == (int)len;
 	}
-	else
+	else if (s->fd_plus1 > 0)
+	{
+		ok = pwrite64(s->fd_plus1 - 1, r->data, len, (off64_t)r->off) == (ssize_t)len;
+	}
+	else if (s->path[0])
 	{
 		int fd = open(s->path, O_WRONLY | O_SYNC | O_CLOEXEC);
-		ok = fd >= 0 && pwrite64(fd, r->data, len, r->off) == (ssize_t)len;
+		ok = fd >= 0 && pwrite64(fd, r->data, len, (off64_t)r->off) == (ssize_t)len;
 		if (fd >= 0) close(fd);
 	}
 	if (!ok) printf("next_disk: write %u @ %llu to %s failed\n", len, (unsigned long long)r->off, s->path);
+	if (!s->pending && s->fd_plus1 > 0)
+	{
+		close(s->fd_plus1 - 1);
+		s->fd_plus1 = 0;
+	}
 }
 
 static void flush_overlap(int disk, uint64_t off, uint64_t len, run *keep)
@@ -115,10 +125,26 @@ static int can_buffer(int disk, fileTYPE *f, uint64_t off, int sz)
 
 	if (!s->runs && !(s->runs = (run*)calloc(RUNS, sizeof(run)))) return 0;
 
+	struct stat64 st;
+	int raw_fd = fileno(f->filp);
+	if (raw_fd < 0 || fstat64(raw_fd, &st)) return 0;
+
+	if (s->pending && (st.st_dev != s->dev || st.st_ino != s->ino))
+		next_disk_flush(disk);
+
 	if (!s->pending)
 	{
-		struct stat64 st;
-		if (fstat64(fileno(f->filp), &st)) return 0;
+		if (s->fd_plus1 > 0)
+		{
+			close(s->fd_plus1 - 1);
+			s->fd_plus1 = 0;
+		}
+		int dfd = dup(raw_fd);
+		if (dfd >= 0)
+		{
+			fcntl(dfd, F_SETFD, FD_CLOEXEC);
+			s->fd_plus1 = dfd + 1;
+		}
 		s->f = f;
 		s->dev = st.st_dev;
 		s->ino = st.st_ino;

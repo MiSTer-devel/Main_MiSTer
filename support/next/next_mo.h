@@ -12,8 +12,9 @@
 #define NEXT_MO_ECC_COUNT  1297
 
 #define NEXT_MO_RAW_SUPPORT 1
-void next_mo_mount(fileTYPE *f, int writable);
+void next_mo_mount(const char *name, fileTYPE *f, int writable);
 void next_mo_unmount(void);
+void next_mo_poll(void);
 int  next_mo_raw_active(void);
 void next_mo_read(uint64_t lba, uint8_t *buf, int sz);
 void next_mo_write(uint64_t lba, const uint8_t *buf, int sz);
