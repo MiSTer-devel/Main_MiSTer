@@ -15,6 +15,9 @@ struct wiimote_ir_state
 	int previous[2][2];
 	int midpoint_x, midpoint_y;
 	int midpoint_separation;
+	int gravity_x, gravity_y;
+	bool gravity_valid;
+	bool orientation_resolved;
 	bool have_pair;
 	bool calibrated;
 	bool active;
@@ -30,6 +33,32 @@ struct wiimote_ir_state
 		midpoint_x = 512;
 		midpoint_y = 384;
 		midpoint_separation = 0;
+		gravity_x = gravity_y = 0;
+		gravity_valid = orientation_resolved = false;
+	}
+
+	void tracking_lost()
+	{
+		// Hold the last aim, but do not use a stale pair to interpret new LEDs.
+		have_pair = false;
+		gravity_valid = orientation_resolved = false;
+	}
+
+	void set_gravity(int x, int y, int z)
+	{
+		gravity_valid = false;
+		if (x < -512 || x > 512 || y < -512 || y > 512 || z < -512 || z > 512) return;
+		int64_t projected = (int64_t)x * x + (int64_t)z * z;
+		int64_t total = projected + (int64_t)y * y;
+		// Linux reports approximately 100 accelerometer counts per g. Reject
+		// weak/strong acceleration and near-vertical pointing, where gravity
+		// has too little projection onto the camera plane to resolve roll.
+		gravity_valid = total >= 64 * 64 && total <= 256 * 256 && projected * 4 >= total;
+		// Upright is +Z. In the raw IR camera coordinates the bar direction is
+		// (Z,X): positive accelerometer X selects positive IR Y. X mirroring
+		// happens after roll correction, so do not invert this reference here.
+		gravity_x = z;
+		gravity_y = x;
 	}
 
 	static bool valid_calibration(const int32_t *cal)
@@ -125,15 +154,32 @@ struct wiimote_ir_state
 				}
 			}
 		}
-		// Without a usable pair, emit no aim update. The core retains its last
-		// position, and the previous pair/midpoint remain available on recovery.
-		if (first < 0) return false;
+		// Without a usable pair, hold the cursor but discard pair orientation.
+		// A returning pair may belong to a Wiimote rotated while out of view.
+		if (first < 0)
+		{
+			tracking_lost();
+			return false;
+		}
 		int dx = point[second][0] - point[first][0];
 		int dy = point[second][1] - point[first][1];
-		// Slot order does not identify left/right. Start upright, then preserve
-		// orientation across slot swaps and continuous rolls past 90 degrees.
+		// Slot order does not identify left/right. Use gravity for the first
+		// trustworthy orientation, then follow continuous IR roll/slot changes.
+		// Without gravity, a fresh acquisition starts from an upright assumption.
 		int direction = have_pair ? dx * (previous[1][0] - previous[0][0]) +
 			dy * (previous[1][1] - previous[0][1]) : dx;
+		if (gravity_valid && !orientation_resolved)
+		{
+			int64_t alignment = (int64_t)dx * gravity_x + (int64_t)dy * gravity_y;
+			int64_t gravity_span = (int64_t)gravity_x * gravity_x + (int64_t)gravity_y * gravity_y;
+			// An almost perpendicular reference cannot distinguish the two ends.
+			// Leave it unresolved and retry with a fresh reading next report.
+			if (alignment * alignment * 4 >= (int64_t)span * gravity_span)
+			{
+				direction = alignment < 0 ? -1 : 1;
+				orientation_resolved = true;
+			}
+		}
 		if (direction < 0 || (!direction && dy < 0))
 		{
 			int tmp = first;

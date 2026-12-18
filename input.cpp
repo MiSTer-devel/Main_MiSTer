@@ -5313,14 +5313,15 @@ int input_test(int getchar)
 						{
 							if (strcasestr(input[n].name, "Accelerometer"))
 							{
-								// don't use Accelerometer
-								close(pool[n].fd);
+								// Keep gravity sensing separate from controller mapping.
+								// The Wiimote module owns and closes this descriptor.
+								wiimote_input_add_accelerometer(pool[n].fd, uniq);
 								pool[n].fd = -1;
 								continue;
 							}
 							else if (strcasestr(input[n].name, "Motion Plus"))
 							{
-								// don't use Accelerometer
+								// Gyroscope data is not used for gravity-based roll.
 								close(pool[n].fd);
 								pool[n].fd = -1;
 								continue;

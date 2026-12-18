@@ -1,5 +1,7 @@
+#include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <unistd.h>
 
 #include "wiimote_input.h"
 #include "wiimote_ir.h"
@@ -9,10 +11,55 @@
 #include "user_io.h"
 
 static wiimote_ir_state wiimote_ir[NUMDEV];
+static struct
+{
+	int fd;
+	char uniq[32];
+} wiimote_accelerometer[NUMDEV];
+static int accelerometer_count = 0;
 
 void wiimote_input_reset()
 {
+	for (int i = 0; i < accelerometer_count; i++) close(wiimote_accelerometer[i].fd);
+	accelerometer_count = 0;
 	for (int i = 0; i < NUMDEV; i++) wiimote_ir[i].reset();
+}
+
+void wiimote_input_add_accelerometer(int fd, const char *uniq)
+{
+	if (!uniq || !uniq[0] || accelerometer_count == NUMDEV)
+	{
+		close(fd);
+		return;
+	}
+	// An open evdev node enables the driver's accelerometer reports. Keep the
+	// descriptor outside the controller poll list and query current axes when
+	// acquiring IR, so queued motion samples cannot supply an obsolete pose.
+	wiimote_accelerometer[accelerometer_count].fd = fd;
+	snprintf(wiimote_accelerometer[accelerometer_count].uniq,
+		sizeof(wiimote_accelerometer[accelerometer_count].uniq), "%s", uniq);
+	accelerometer_count++;
+}
+
+static void wiimote_input_read_gravity(int idx)
+{
+	wiimote_ir_state &ir = wiimote_ir[idx];
+	ir.gravity_valid = false;
+	if (!input[idx].mac[0]) return;
+	for (int i = 0; i < accelerometer_count; i++)
+	{
+		if (strcmp(wiimote_accelerometer[i].uniq, input[idx].mac)) continue;
+		struct input_absinfo axes[3];
+		for (unsigned axis = 0; axis < 3; axis++)
+		{
+			if (ioctl(wiimote_accelerometer[i].fd, EVIOCGABS(ABS_RX + axis), &axes[axis]) < 0) return;
+		}
+		// Query the current kernel state on acquisition, not an old queued
+		// sample. Accelerometer events never enter joystick/button mapping.
+		// Preserve native axis signs; the IR layer maps Linux (X,Y,Z) to (Z,X).
+		ir.set_gravity(axes[0].value, axes[1].value, axes[2].value);
+		return;
+	}
 }
 
 bool wiimote_input_active(int idx)
@@ -79,6 +126,7 @@ void wiimote_input_process(int idx, int dev, struct input_event ev, wiimote_inpu
 		// The evdev queue overflowed. update() ignores subsequent coordinates
 		// while dropped is set, since the partial frame cannot be trusted.
 		ir.dropped = true;
+		ir.tracking_lost();
 		return;
 	}
 
@@ -91,6 +139,10 @@ void wiimote_input_process(int idx, int dev, struct input_event ev, wiimote_inpu
 		ir.dropped = false;
 		wiimote_ir_read(idx);
 	}
+
+	// Refresh the gravity reference on acquisition (or until a usable sample
+	// arrives). Once resolved, ordinary IR tracking supplies smooth roll.
+	if (!ir.orientation_resolved) wiimote_input_read_gravity(idx);
 
 	// Select two emitters and calculate distance/roll-corrected coordinates.
 	// No changes or no usable pair means no output: both the core and the
