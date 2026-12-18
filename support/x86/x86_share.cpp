@@ -31,10 +31,14 @@
 #include <stdbool.h>
 #include <fcntl.h>
 #include <sys/statvfs.h>
+#include <sys/stat.h>
+#include <dirent.h>
+#include <ctype.h>
 #include <time.h>
 
 #include <algorithm>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -101,7 +105,7 @@ static int baselen = 0;
 struct dir_item_t
 {
 	dirent64 de;
-	stat64 st;
+	struct stat64 st; // "struct": <sys/stat.h> also declares a stat64() function
 };
 
 struct lock
@@ -175,7 +179,277 @@ static short get_fp()
 	return fp;
 }
 
-static char* find_path(const char *name)
+// ---------------------------------------------------------------------------
+// DOS view of the shared folder.
+//
+// DOS only knows 8.3 names. A host name that already is a valid 8.3 name keeps
+// it (DOS shows it in upper case). Any other name gets a Windows 95 style
+// alias: up to 6 characters, "~N", and up to 3 characters of extension, for
+// example "Quake 1.06 shareware.zip" -> QUAKE1~1.ZIP. Accented Latin letters
+// lose their accent, other characters DOS cannot show become '_'. Aliases are
+// given in the sorted order of the host names, after every real 8.3 name, so
+// the same folder content always gives the same aliases. Each DOS name found
+// in a request path is turned back into the host name it stands for. Unix
+// hidden names (starting with a dot) stay hidden, as before.
+// ---------------------------------------------------------------------------
+
+struct dos_entry
+{
+	std::string real;   // host name
+	char fcb[11];       // DOS name, FCB style ("QUAKE1~1ZIP")
+	struct stat64 st;   // filled when asked for
+};
+
+static bool dos_char_ok(unsigned char c)
+{
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+		(c && strchr("$%'-_@~`!(){}^#&", c));
+}
+
+// FCB form of a host name that already is a valid DOS name, else false.
+static bool fits83(const char *name, char *fcb)
+{
+	size_t len = strlen(name);
+	const char *dot = strrchr(name, '.');
+	size_t blen = dot ? (size_t)(dot - name) : len;
+	size_t elen = dot ? len - blen - 1 : 0;
+	if (!blen || blen > 8 || elen > 3 || (dot && !elen)) return false;
+	for (const char *c = name; *c; c++)
+	{
+		if (c != dot && !dos_char_ok(*c)) return false;
+	}
+
+	memset(fcb, ' ', 11);
+	for (size_t i = 0; i < blen; i++) fcb[i] = toupper((unsigned char)name[i]);
+	for (size_t i = 0; i < elen; i++) fcb[8 + i] = toupper((unsigned char)dot[1 + i]);
+	return true;
+}
+
+// Next character of a UTF-8 host name as it goes into an alias: letters and
+// digits in upper case, accented Latin letters without their accent, '_' for
+// any other character DOS cannot show. Spaces and dots are dropped (0).
+static char alias_char(const unsigned char *&p)
+{
+	unsigned c = *p++;
+	if (c < 0x80)
+	{
+		if (c == ' ' || c == '.') return 0;
+		return dos_char_ok(c) ? toupper(c) : '_';
+	}
+
+	unsigned cp;
+	int more;
+	if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; more = 1; }
+	else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; more = 2; }
+	else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; more = 3; }
+	else return '_';
+	while (more-- > 0 && (*p & 0xC0) == 0x80) cp = (cp << 6) | (*p++ & 0x3F);
+
+	// U+00C0..U+00FF
+	static const char latin1[] = "AAAAAAACEEEEIIIIDNOOOOO_OUUUUYTSAAAAAAACEEEEIIIIDNOOOOO_OUUUUYTY";
+	if (cp >= 0xC0 && cp <= 0xFF) return latin1[cp - 0xC0];
+	if (cp == 0x152 || cp == 0x153) return 'O'; // OE ligature
+	return '_';
+}
+
+// Windows 95 style alias for a host name that is not a valid 8.3 name.
+// next_num remembers, for each alias start, the first number not tried yet.
+static void make_alias(const char *name, std::set<std::string> &taken, std::map<std::string, unsigned> &next_num, char *fcb)
+{
+	const char *dot = strrchr(name, '.');
+	std::string base, ext;
+	for (const unsigned char *p = (const unsigned char *)name; *p && (const char *)p != dot; )
+	{
+		char c = alias_char(p);
+		if (c) base += c;
+	}
+	if (dot)
+	{
+		for (const unsigned char *p = (const unsigned char *)dot + 1; *p && ext.size() < 3; )
+		{
+			char c = alias_char(p);
+			if (c) ext += c;
+		}
+	}
+	if (base.empty()) base = "_";
+
+	// the names tried below only depend on the first 6 characters and the extension
+	unsigned &first = next_num[base.substr(0, 6) + "." + ext];
+	for (unsigned n = first ? first : 1; n < 1000000; n++)
+	{
+		char tail[16];
+		int tl = sprintf(tail, "~%u", n);
+		std::string key = base.substr(0, 8 - tl) + tail;
+		key.resize(8, ' ');
+		key += ext;
+		key.resize(11, ' ');
+		if (taken.insert(key).second)
+		{
+			first = n + 1;
+			memcpy(fcb, key.data(), 11);
+			return;
+		}
+	}
+	memset(fcb, '_', 11);
+}
+
+// The host folder as DOS sees it (see above). False if it cannot be read.
+static bool dos_view(const char *dir, std::vector<dos_entry> &out, bool with_stat)
+{
+	out.clear();
+	std::string full = getFullPath(dir);
+	DIR *d = opendir(full.c_str());
+	if (!d) return false;
+
+	std::vector<std::string> names;
+	while (struct dirent64 *de = readdir64(d))
+	{
+		if (de->d_name[0] != '.') names.push_back(de->d_name);
+	}
+	closedir(d);
+	std::sort(names.begin(), names.end());
+
+	std::set<std::string> taken;
+	std::vector<bool> named(names.size(), false);
+	out.resize(names.size());
+	for (size_t i = 0; i < names.size(); i++)
+	{
+		out[i].real = names[i];
+		if (fits83(names[i].c_str(), out[i].fcb) && taken.insert(std::string(out[i].fcb, 11)).second) named[i] = true;
+	}
+
+	std::map<std::string, unsigned> next_num;
+	for (size_t i = 0; i < names.size(); i++)
+	{
+		if (!named[i]) make_alias(names[i].c_str(), taken, next_num, out[i].fcb);
+		if (with_stat && stat64((full + "/" + names[i]).c_str(), &out[i].st) < 0) memset(&out[i].st, 0, sizeof(out[i].st));
+	}
+	return true;
+}
+
+// FCB form of a name sent by DOS ("ABC.TXT" -> "ABC     TXT"); false if not 8.3.
+static bool dos_fcb(const char *name, size_t len, char *fcb)
+{
+	memset(fcb, ' ', 11);
+	if ((len == 1 || len == 2) && !strncmp(name, "..", len))
+	{
+		memcpy(fcb, name, len);
+		return true;
+	}
+
+	size_t i = 0, n = 0;
+	for (; i < len && name[i] != '.'; i++)
+	{
+		if (n >= 8) return false;
+		fcb[n++] = toupper((unsigned char)name[i]);
+	}
+	if (i < len)
+	{
+		for (i++, n = 8; i < len; i++)
+		{
+			if (n >= 11 || name[i] == '.') return false;
+			fcb[n++] = toupper((unsigned char)name[i]);
+		}
+	}
+	return n > 0;
+}
+
+// FCB form of the last name of a DOS path, as DOS asked for it.
+static void dos_last_fcb(const char *dospath, char *fcb)
+{
+	const char *s = strrchr(dospath, '\\');
+	s = s ? s + 1 : dospath;
+	if (!dos_fcb(s, strlen(s), fcb))
+	{
+		memset(fcb, ' ', 11);
+		memcpy(fcb, s, std::min<size_t>(strlen(s), 8));
+	}
+}
+
+// DOS wildcard match of an FCB style name against a search pattern
+// ("????????.???", "*.TXT", "A?C*.*").
+static bool fcb_match(const char *fcb, const char *flt)
+{
+	char pat[11];
+	if (!strcmp(flt, ".") || !strcmp(flt, ".."))
+	{
+		dos_fcb(flt, strlen(flt), pat);
+		return !memcmp(pat, fcb, 11);
+	}
+
+	memset(pat, ' ', 11);
+	const char *p = flt;
+	int n = 0;
+	for (; *p && *p != '.'; p++)
+	{
+		if (*p == '*') while (n < 8) pat[n++] = '?';
+		else if (n < 8) pat[n++] = toupper((unsigned char)*p);
+	}
+	if (*p == '.')
+	{
+		for (p++, n = 8; *p; p++)
+		{
+			if (*p == '*') while (n < 11) pat[n++] = '?';
+			else if (n < 11) pat[n++] = toupper((unsigned char)*p);
+		}
+	}
+
+	for (int i = 0; i < 11; i++)
+	{
+		if (pat[i] != '?' && pat[i] != fcb[i]) return false;
+	}
+	return true;
+}
+
+// Turns every DOS name of a normalized path (basepath/...) into the host name
+// it stands for: the same name in another case, or the long name behind an
+// alias. Names that do not exist yet and wildcard patterns stay as they are,
+// and so does the last name when resolve_last is false (search patterns).
+// A name holding a '~' is always looked up among the aliases first, so that
+// the short names a FAT file system keeps on disk never get in the way.
+static bool resolve_dos_names(char *str, size_t size, bool resolve_last)
+{
+	std::string out(str, baselen);
+	const char *p = str + baselen;
+	while (*p == '/')
+	{
+		const char *s = p + 1;
+		const char *e = strchr(s, '/');
+		if (!e) e = s + strlen(s);
+		std::string name(s, e - s);
+		p = e;
+		if (name.empty()) continue;
+
+		std::string next = out + "/" + name;
+		if ((!*p && !resolve_last) || strpbrk(name.c_str(), "?*") ||
+			(!strchr(name.c_str(), '~') && getPathStat(next.c_str())))
+		{
+			out = next;
+			continue;
+		}
+
+		char fcb[11];
+		std::vector<dos_entry> view;
+		if (dos_fcb(name.data(), name.size(), fcb) && dos_view(out.c_str(), view, false))
+		{
+			for (const auto &v : view)
+			{
+				if (!memcmp(v.fcb, fcb, 11))
+				{
+					next = out + "/" + v.real;
+					break;
+				}
+			}
+		}
+		out = next;
+	}
+
+	if (out.size() >= size) return false;
+	strcpy(str, out.c_str());
+	return true;
+}
+
+static char* find_path(const char *name, bool resolve_last = true)
 {
 	dbg_print("find_path(%s)\n", name);
 
@@ -222,7 +496,9 @@ static char* find_path(const char *name)
 
 			if (!len || !strncmp(cur, ".", len))
 			{
-				strcpy(cur, next + 1);
+				// drop the name (memmove: the two strings overlap)
+				if (*next) memmove(cur, next + 1, strlen(next + 1) + 1);
+				else *cur = 0;
 				cur--;
 				continue;
 			}
@@ -240,7 +516,7 @@ static char* find_path(const char *name)
 				}
 
 				// collapse the component
-				strcpy(cur, next);
+				memmove(cur, next, strlen(next) + 1);
 				continue;
 			}
 
@@ -251,6 +527,9 @@ static char* find_path(const char *name)
 	// remove trailing /
 	int len = strlen(str);
 	if (len && str[len - 1] == '/') str[len - 1] = 0;
+
+	// DOS names (8.3, aliases) -> host names
+	if (str[0] && !resolve_dos_names(str, sizeof(str), resolve_last)) str[0] = 0;
 
 	dbg_print("Converted path: %s\n", str);
 
@@ -293,7 +572,7 @@ static uint32_t get_attr(char *path, uint16_t *time, uint16_t *date, uint32_t *s
 	if (date) *date = 0;
 	if (size) *size = 0;
 
-	stat64 *st = getPathStat(path);
+	struct stat64 *st = getPathStat(path);
 	if (!st) return 0;
 
 	tm *t = localtime(&st->st_mtime);
@@ -301,110 +580,6 @@ static uint32_t get_attr(char *path, uint16_t *time, uint16_t *date, uint32_t *s
 	if (date) *date = t->tm_mday | ((t->tm_mon + 1) << 5) | ((t->tm_year - 80) << 9);
 	if (size) *size = st->st_size;
 	return st->st_mode;
-}
-
-static void name83(const char *src, char *dst)
-{
-	int namelen = 0;
-	int extlen = 0;
-
-	const char *p = strrchr(src, '/');
-	if (p) src = p + 1;
-
-	if (!strcmp(src, ".") || !strcmp(src, ".."))
-	{
-		namelen = strlen(src);
-	}
-	else
-	{
-		p = strrchr(src, '.');
-		if (!p) namelen = strlen(src);
-		else
-		{
-			namelen = p - src;
-			extlen = strlen(src) - namelen - 1;
-		}
-	}
-
-
-	char ext[4] = { ' ', ' ', ' ', 0 };
-	if (p) memcpy(ext, p + 1, extlen);
-	for (int i = 0; i < namelen; i++) dst[i] = toupper(src[i]);
-	while (namelen < 8) dst[namelen++] = ' ';
-	for (int i = 0; i < 3; i++) dst[8 + i] = toupper(ext[i]);
-}
-
-static int cmp_name(const char *name, const char *flt)
-{
-	int namelen = 0;
-	int extlen = 0;
-
-	const char *ext = strrchr(name, '.');
-	if (!ext)
-	{
-		namelen = strlen(name);
-		ext = name + namelen;
-	}
-	else
-	{
-		namelen = ext - name;
-		ext++;
-		extlen = strlen(ext);
-	}
-
-	if (namelen > 8 || extlen > 3) return 0;
-
-	char testname[16];
-	char fltname[16];
-	name83(name, testname);
-	name83(flt, fltname);
-
-	testname[11] = 0;
-	fltname[11] = 0;
-
-	char *cmpname = fltname;
-	char *cmpend = fltname + 8;
-	char *cur = testname;
-
-	while (cmpname < cmpend)
-	{
-		if (*cmpname == '?')
-		{
-			cmpname++;
-			cur++;
-		}
-		else if (*cmpname == '*')
-		{
-			break;
-		}
-		else if (*cmpname++ != *cur++)
-		{
-			return 0;
-		}
-	}
-
-	cmpname = fltname + 8;
-	cmpend = fltname + 11;
-	cur = testname + 8;
-
-	while (cmpname < cmpend)
-	{
-		if (*cmpname == '?')
-		{
-			cmpname++;
-			cur++;
-		}
-		else if (*cmpname == '*')
-		{
-			break;
-		}
-		else if (*cmpname++ != *cur++)
-		{
-			return 0;
-		}
-	}
-
-	return 1;
 }
 
 static int process_request(void *reqres_buffer)
@@ -519,6 +694,8 @@ static int process_request(void *reqres_buffer)
 		dbg_print("> AL_OPEN\n");
 
 		uint16_t attr = *(uint16_t *)buf;
+		char dosname[11]; // the name DOS asked for: an alias stays an alias
+		dos_last_fcb(buf + 6, dosname);
 		char *path = find_path(buf + 6);
 		if (!*path)
 		{
@@ -547,7 +724,7 @@ static int process_request(void *reqres_buffer)
 		dbg_print("opened handle: %d\n", key);
 
 		*buf++ = 0;
-		name83(path, buf);
+		memcpy(buf, dosname, 11);
 		buf += 11;
 		get_attr(path, (uint16_t*)buf, (uint16_t*)(buf + 2), (uint32_t*)(buf + 4));
 		buf += 8;
@@ -585,6 +762,8 @@ static int process_request(void *reqres_buffer)
 	{
 		dbg_print("> AL_CREATE\n");
 
+		char dosname[11]; // the name DOS asked for: an alias stays an alias
+		dos_last_fcb(buf + 6, dosname);
 		char *path = find_path(buf + 6);
 		if (!*path)
 		{
@@ -607,7 +786,7 @@ static int process_request(void *reqres_buffer)
 		dbg_print("opened handle: %d\n", key);
 
 		*buf++ = 0;
-		name83(path, buf);
+		memcpy(buf, dosname, 11);
 		buf += 11;
 		get_attr(path, (uint16_t*)buf, (uint16_t*)(buf + 2), (uint32_t*)(buf + 4));
 		buf += 8;
@@ -638,6 +817,8 @@ static int process_request(void *reqres_buffer)
 		uint16_t actioncode = *(uint16_t *)(buf + 2);
 		uint16_t openmode = *(uint16_t *)(buf + 4);
 
+		char dosname[11]; // the name DOS asked for: an alias stays an alias
+		dos_last_fcb(buf + 6, dosname);
 		char *path = find_path(buf + 6);
 		if (!*path)
 		{
@@ -694,7 +875,7 @@ static int process_request(void *reqres_buffer)
 		dbg_print("opened handle: %d\n", key);
 
 		*buf++ = 0;
-		name83(path, buf);
+		memcpy(buf, dosname, 11);
 		buf += 11;
 		get_attr(path, (uint16_t*)buf, (uint16_t*)(buf + 2), (uint32_t*)(buf + 4)); // 12 14 16
 		buf += 8;
@@ -915,6 +1096,15 @@ static int process_request(void *reqres_buffer)
 			break;
 		}
 
+		// DOS never renames over another file (rename() would silently replace it)
+		struct stat64 src_st, dst_st;
+		if (!stat64(str, &dst_st) &&
+			(stat64(getFullPath(path), &src_st) || src_st.st_dev != dst_st.st_dev || src_st.st_ino != dst_st.st_ino))
+		{
+			res = 5;
+			break;
+		}
+
 		if (rename(getFullPath(path), str))
 		{
 			res = 5;
@@ -943,42 +1133,35 @@ static int process_request(void *reqres_buffer)
 		}
 
 		char *flt = strrchr(path, '/');
-		if (!*flt)
+		if (!flt)
 		{
 			res = 0x12;
 			break;
 		}
 		*flt++ = 0;
 
-		const char *full_path = getFullPath(path);
-
-		DIR *d = opendir(full_path);
-		if (!d)
+		// match the pattern against the names DOS sees (8.3 names and aliases)
+		std::vector<dos_entry> view;
+		if (!dos_view(path, view, true))
 		{
 			res = 2;
 			break;
 		}
-		struct dirent64 *ent;
+
+		const std::string full_path = getFullPath(path);
 		int found  = 0;
 		res = 0;
-		while ((ent = readdir64(d)))
+		for (const auto &v : view)
 		{
-			if (!strcmp(ent->d_name, ".") ||
-			    !strcmp(ent->d_name, "..") ||
-			    !cmp_name(ent->d_name, flt))
+			if (!S_ISREG(v.st.st_mode) || !fcb_match(v.fcb, flt))
 			{
-				dbg_print("skipped %s\n", ent->d_name);
+				dbg_print("skipped %s\n", v.real.c_str());
 				continue;
 			}
 
-			char tmp[PATH_MAX];
-			if (snprintf(tmp, sizeof(tmp), "%s/%s", full_path, ent->d_name) >= (int)sizeof(tmp))
-			{
-				res = 2;
-				continue;
-			}
-			dbg_print("AL_DELETE: %s\n", tmp);
-			if (unlink(tmp) == -1)
+			std::string tmp = full_path + "/" + v.real;
+			dbg_print("AL_DELETE: %s\n", tmp.c_str());
+			if (unlink(tmp.c_str()) == -1)
 			{
 				res = 2;
 				continue;
@@ -986,7 +1169,6 @@ static int process_request(void *reqres_buffer)
 			found = 1;
 		}
 		if (!found) res = 2;
-		closedir(d);
 		break;
 	}
 	break;
@@ -999,7 +1181,7 @@ static int process_request(void *reqres_buffer)
 
 		char attr = buf[2];
 
-		char *path = find_path(buf+3);
+		char *path = find_path(buf+3, false); // the last name is the search pattern
 		if (!*path)
 		{
 			res = 0x12;
@@ -1007,7 +1189,7 @@ static int process_request(void *reqres_buffer)
 		}
 
 		char *flt = strrchr(path, '/');
-		if (!*flt)
+		if (!flt)
 		{
 			res = 0x12;
 			break;
@@ -1016,12 +1198,11 @@ static int process_request(void *reqres_buffer)
 		*flt++ = 0;
 		key = add_lock(token);
 
-		const char* full_path = getFullPath(path);
-		DIR *d = opendir(full_path);
-		if (!d)
+		std::vector<dos_entry> view;
+		if (!dos_view(path, view, true))
 		{
 			locks.erase(key);
-			printf("Couldn't open dir: %s\n", full_path);
+			printf("Couldn't open dir: %s\n", getFullPath(path));
 			res = 0x12;
 			break;
 		}
@@ -1049,24 +1230,36 @@ static int process_request(void *reqres_buffer)
 		}
 		else
 		{
-			struct dirent64 de, *de2;
-			while ((de2 = readdir64(d)))
+			// "." and ".." exist in subfolders only, as on a FAT disk
+			if ((attr & FAT_DIR) && path[baselen])
 			{
-				if (de2->d_type == DT_REG || (attr & FAT_DIR))
+				for (const char *dots : { ".", ".." })
 				{
-					memcpy(&de, de2, sizeof(dirent64));
-					sprintf(str, "%s/%s", path, de.d_name);
-					stat64 *st = getPathStat(str);
-
-					if (st && cmp_name(de.d_name, flt))
+					char fcb[11];
+					dos_fcb(dots, strlen(dots), fcb);
+					struct stat64 *st = getPathStat((std::string(path) + "/" + dots).c_str());
+					if (st && fcb_match(fcb, flt))
 					{
-						name83(de2->d_name, de.d_name);
-						de.d_name[11] = 0;
-						locks[key].dir_items.push_back({ de, *st });
+						dir_item_t item = {};
+						memcpy(item.de.d_name, fcb, 11);
+						item.de.d_type = DT_DIR;
+						item.st = *st;
+						locks[key].dir_items.push_back(item);
 					}
 				}
 			}
-			closedir(d);
+
+			for (const auto &v : view)
+			{
+				const bool isdir = S_ISDIR(v.st.st_mode);
+				if (!(S_ISREG(v.st.st_mode) || (isdir && (attr & FAT_DIR))) || !fcb_match(v.fcb, flt)) continue;
+
+				dir_item_t item = {};
+				memcpy(item.de.d_name, v.fcb, 11);
+				item.de.d_type = isdir ? DT_DIR : DT_REG;
+				item.st = v.st;
+				locks[key].dir_items.push_back(item);
+			}
 		}
 	}
 	// fall through
