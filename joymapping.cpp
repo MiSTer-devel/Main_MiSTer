@@ -17,6 +17,7 @@ This file contains lookup information on known controllers
 #include "file_io.h"
 #include "osd.h"
 #include "gamecontroller_db.h"
+#include "support.h"
 
 #define DPAD_COUNT 4
 #define CORE_BUTTON_COUNT (32 - DPAD_COUNT)
@@ -131,12 +132,27 @@ static int is_fire(char* name)
 	return 0;
 }
 
+static int right_stick_direction(const char *name)
+{
+	static const char *const names[][2] = {
+		{ "RX_LEFT", "RightX-" },
+		{ "RX_RIGHT", "RightX+" },
+		{ "RY_UP", "RightY-" },
+		{ "RY_DOWN", "RightY+" }
+	};
+	for (int direction = 0; direction < 4; direction++)
+		if (!strcasecmp(name, names[direction][0]) || !strcasecmp(name, names[direction][1])) return direction;
+	return -1;
+}
+
 static int is_extended_button(char *name)
 {
 	return !strcasecmp(name, "L2")
 		|| !strcasecmp(name, "R2")
 		|| !strcasecmp(name, "L3")
-		|| !strcasecmp(name, "R3");
+		|| !strcasecmp(name, "R3")
+		|| !strcasecmp(name, "Misc1")
+		|| right_stick_direction(name) >= 0;
 }
 
 static void copy_core_button_name(char *dst, size_t size, int index)
@@ -147,7 +163,7 @@ static void copy_core_button_name(char *dst, size_t size, int index)
 	trim(dst);
 }
 
-void map_joystick(uint32_t *map, uint32_t *mmap)
+void map_joystick(uint32_t *map, uint32_t *mmap, const uint32_t *right_directions, uint32_t misc1)
 {
 	/*
 	attemps to centrally defined core joy mapping to the joystick declaredy by a core config string
@@ -201,6 +217,7 @@ void map_joystick(uint32_t *map, uint32_t *mmap)
 
 		char *p = strchr(btn_name, '|');
 		if (p) *p = 0;
+		const int direction = right_stick_direction(btn_name);
 
 		if(!strcasecmp(btn_name, "A")
 		|| !strcasecmp(btn_name, "Jump")
@@ -261,6 +278,24 @@ void map_joystick(uint32_t *map, uint32_t *mmap)
 		else if(!strcasecmp(btn_name, "R3"))
 		{
 			map[idx] = mmap[SYS_BTN_R3];
+		}
+
+		else if(!strcasecmp(btn_name, "Misc1"))
+		{
+			map[idx] = misc1;
+		}
+
+		else if (direction >= 0)
+		{
+			map[idx] = 0;
+			const int component = direction / 2;
+			const uint32_t primary = mmap[SYS_AXIS_X + component];
+			const uint32_t stick2 = mmap[SYS_AXIS2_X + component];
+			const uint32_t axis = (primary & MAP_FLAG_ANALOG) && primary == stick2
+				? mmap[SYS_AXIS1_X + component] : stick2;
+			if (right_directions && right_directions[direction]) map[idx] = right_directions[direction];
+			else if (axis != UINT32_MAX && (axis & MAP_FLAG_ANALOG))
+				map[idx] = KEY_EMU + ((axis & MAP_AXIS_MASK) << 1) + ((direction & 1) ^ !!(axis & MAP_FLAG_INVERT));
 		}
 
 		else if(!strcasecmp(btn_name, "Select")
@@ -451,6 +486,7 @@ enum
 
 #define MAP_HOLD_ACTION_MS 1000
 #define MAP_HOLD_FEEDBACK_DELAY_MS 333
+#define MAP_COMBO_IGNORE_MS 250
 static int mapping_current_key = 0;
 static int mapping_current_dev = -1;
 static int mapping_hold_key = 0;
@@ -462,6 +498,9 @@ static int mapping_hold_action = MAP_HOLD_NONE;
 static int mapping_pending_hold_action = MAP_HOLD_NONE;
 static int mapping_combo_second_key = 0;
 static uint8_t mapping_combo_release_mask = 0;
+static int mapping_combo_ignore_key = 0;
+static int mapping_combo_ignore_key2 = 0;
+static uint32_t mapping_combo_ignore_timer = 0;
 static uint32_t mapping_osd_hold_timer = 0;
 static uint8_t mapping_osd_hold_latched = 0;
 static advancedButtonMap *mapping_store = NULL;
@@ -850,6 +889,15 @@ static int tmp_axis_contains_axis(uint16_t axis)
 	{
 		if ((tmp_axis[i] & MAP_FLAG_ANALOG) && map_axis_code(tmp_axis[i]) == axis) return 1;
 	}
+	return 0;
+}
+
+static int is_menu_stick2_axis(uint16_t axis)
+{
+	const int stage = get_tmp_axis_stage_index(-2);
+	if (!(tmp_axis_stage_seen & (1 << stage))) return 0;
+	for (int i = tmp_axis_stage_count[stage]; i < tmp_axis_n; i++)
+		if ((tmp_axis[i] & MAP_FLAG_ANALOG) && map_axis_code(tmp_axis[i]) == axis) return 1;
 	return 0;
 }
 
@@ -1506,7 +1554,24 @@ void finish_map_setting(int dismiss)
 		}
 		build_map_name(legacy_name, mapping_dev, 0, 3);
 
-		if (!dismiss) save_map(get_map_name(mapping_dev, 0), &input[mapping_dev].map, sizeof(input[mapping_dev].map));
+		if (!dismiss)
+		{
+			if (is_menu() && (menu_mouse_map || mapping_menu_only))
+			{
+				system_map_file saved = {};
+				memcpy(saved.map, input[mapping_dev].map, sizeof(saved.map));
+				memcpy(saved.directions, input[mapping_dev].right_directions, sizeof(saved.directions));
+				saved.misc1 = input[mapping_dev].misc1;
+				if (saved.misc1 || saved.directions[0] || saved.directions[1] || saved.directions[2] || saved.directions[3])
+				{
+					saved.magic = saved.misc1 ? MISC1_MAGIC : RIGHT_DIRECTIONS_MAGIC;
+					const int size = saved.misc1 ? sizeof(saved) : sizeof(saved) - sizeof(saved.misc1);
+					save_map(get_map_name(mapping_dev, 0), &saved, size);
+				}
+				else save_map(get_map_name(mapping_dev, 0), saved.map, sizeof(saved.map));
+			}
+			else save_map(get_map_name(mapping_dev, 0), &input[mapping_dev].map, sizeof(input[mapping_dev].map));
+		}
 		if (dismiss == 2)
 		{
 			delete_map(get_map_name(mapping_dev, 0));
@@ -1752,6 +1817,9 @@ void map_input_event(struct input_event *ev, struct input_absinfo *absinfo, int 
 	// paddle axis - skip from mapping
 	if ((ev->type == EV_ABS || ev->type == EV_REL) && (ev->code == 7 || ev->code == 8) && input[dev].quirk != QUIRK_WHEEL) return;
 
+	if (ev->type == EV_KEY && absinfo && ev->code >= KEY_EMU && is_menu() && mapping_type == 1 && !menu_mouse_map &&
+		mapping_dev == dev && is_menu_stick2_axis((ev->code - KEY_EMU) >> 1)) return;
+
 	if (ev->type == EV_KEY && !ev->value && mapping_dev == dev &&
 		((mapping_ignore_release_key && mapping_ignore_release_key == ev->code) ||
 		 (mapping_ignore_release_key2 && mapping_ignore_release_key2 == ev->code)))
@@ -1760,6 +1828,10 @@ void map_input_event(struct input_event *ev, struct input_absinfo *absinfo, int 
 		if (mapping_ignore_release_key2 == ev->code) mapping_ignore_release_key2 = 0;
 		return;
 	}
+
+	// some buttons bounce on release of the OSD combo, don't let it map to the next button
+	if (ev->type == EV_KEY && ev->value && mapping_dev == dev && !CheckTimer(mapping_combo_ignore_timer) &&
+		(ev->code == mapping_combo_ignore_key || ev->code == mapping_combo_ignore_key2)) return;
 
 	// protection against joysticks generating 2 codes per button
 	if (ev->type == EV_KEY && !(is_menu() && mapping < 2 && mapping_button == SYS_MAP_POS_OSD) && !map_skip &&
@@ -1877,6 +1949,9 @@ void map_input_event(struct input_event *ev, struct input_absinfo *absinfo, int 
 					if (ev->code == mapping_combo_second_key) mapping_combo_release_mask |= 2;
 					if (mapping_combo_release_mask == 3)
 					{
+						mapping_combo_ignore_key = mapping_key_mapped;
+						mapping_combo_ignore_key2 = mapping_combo_second_key;
+						mapping_combo_ignore_timer = GetTimer(MAP_COMBO_IGNORE_MS);
 						mapping_button++;
 						mapping_key_mapped = 0;
 						clear_mapping_combo_state();
@@ -2005,6 +2080,7 @@ void map_input_event(struct input_event *ev, struct input_absinfo *absinfo, int 
 							mapping_button++;
 							if (tmp_axis_n >= 4) mapping_button = 0;
 							mapping_last_axis = KEY_EMU + (ev->code << 1);
+							if ((mapping_current_key & ~1) == mapping_last_axis) clear_mapping_current_input();
 						}
 					}
 				}

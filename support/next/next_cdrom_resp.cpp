@@ -62,12 +62,13 @@ static int toc_fmt0(const next_cd_toc *t, int msf, uint8_t track, uint8_t *out)
 
 static int toc_fmt1(const next_cd_toc *t, int msf, uint8_t *out)
 {
+	unsigned trk = (t->data_trk >= 0 && t->data_trk < clamp_n(t)) ? (unsigned)t->data_trk : 0u;
 	out[1] = 10;
 	out[2] = 1;
-	out[3] = 1;
-	out[5] = t->ctrl[0];
-	out[6] = 1;
-	next_cd_put_addr(out + 8, t->start[0], msf);
+	out[3] = (trk > 0) ? 2 : 1;
+	out[5] = t->ctrl[trk];
+	out[6] = (uint8_t)(trk + 1);
+	next_cd_put_addr(out + 8, t->start[trk], msf);
 	return 12;
 }
 

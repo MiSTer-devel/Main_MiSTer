@@ -1,17 +1,16 @@
 // Minimig support
-#include "support/minimig/minimig_config.h"
-#include "support/minimig/minimig_boot.h"
-#include "support/minimig/minimig_fdd.h"
-#include "support/minimig/minimig_share.h"
-#include "support/minimig/minimig_a2065.h"
+#include "support/minimig/minimig.h"
+
+// NeXT
 #include "support/next/next_enet.h"
 #include "support/next/next_scsi.h"
 
-
 // Apple 2 support
 #include "support/a2/dsk2nib_lib.h"
+#include "support/a2/a2_nib_codec.h"
 // Apple IIgs disk integration
 #include "support/a2/iigs_disk.h"
+#include "support/a2/iigs_uthernet2.h"
 // Apple III
 #include "support/a3/a3_disk.h"
 
@@ -25,18 +24,28 @@
 #include "support/falcon/falcon_scsi.h"
 // Sun family support
 #include "support/sun/sun.h"
+#include "support/firebeat/firebeat.h"
 #include "support/sun/sun_enet.h"
 // HP 9000 family support
 #include "support/hp9k/hp9k.h"
 #include "support/hp9k/hp9k_enet.h"
+#include "support/3b1/3b1_eth.h"
+#include "support/ibmrs6k/ibmrs6k.h"
+#include "support/ibmrs6k/ibmrs6k_enet.h"
 #include "support/sgi/sgi.h"
 #include "support/sgi/sgi_enet.h"
+#include "support/decalpha/decalpha.h"
+#include "support/decalpha/decalpha_enet.h"
+#include "support/xl1200/xl1200.h"
+#include "support/bebox/bebox.h"
+#include "support/bebox/bebox_enet.h"
 
 // Archie support
 #include "support/archie/archie.h"
 
 // ST (Atari) support
 #include "support/st/st_tos.h"
+#include "support/st/st_fdd.h"
 
 // X86  support
 #include "support/x86/x86.h"
@@ -72,6 +81,9 @@
 // PCECD  support
 #include "support/pcecd/pcecd.h"
 
+// MSX support
+#include "support/msx/msx.h"
+
 // PSX support
 #include "support/psx/psx.h"
 
@@ -96,3 +108,9 @@
 
 // NEC PC-FX support
 #include "support/pcfx/pcfx.h"
+
+// VideoBrain support
+#include "support/videobrain/videobrain.h"
+
+// cores without consolidated support code
+#include "support/core/core_ids.h"

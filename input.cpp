@@ -1593,7 +1593,15 @@ void input_lightgun_save(int idx, int32_t *cal)
 	static char name[128];
 	sprintf(name, "%s_gun_cal_%04x_%04x_v2.cfg", user_io_get_core_name(), input[idx].vid, input[idx].pid);
 	FileSaveConfig(name, cal, 4 * sizeof(int32_t));
-	memcpy(input[idx].guncal, cal, sizeof(input[idx].guncal));
+	// Buttons and IR tracking can use separate input nodes (e.g. Wiimote).
+	// Update every node sharing this calibration file so it takes effect immediately.
+	for (int i = 0; i < NUMDEV; i++)
+	{
+		if (input[i].vid == input[idx].vid && input[i].pid == input[idx].pid)
+		{
+			memcpy(input[i].guncal, cal, sizeof(input[i].guncal));
+		}
+	}
 }
 
 static void input_lightgun_load(int idx)
@@ -2502,6 +2510,61 @@ static int get_led(char *base, const char *led)
 	return 0;
 }
 
+static void set_lightbar(char *led_path, int r, int g, int b)
+{
+	static char path[1024];
+	snprintf(path, sizeof(path), "%s:red/brightness", led_path);
+	if (!access(path, F_OK))
+	{
+		set_led(led_path, ":blue", b);
+		set_led(led_path, ":green", g);
+		set_led(led_path, ":red", r);
+		return;
+	}
+
+	// mainline hid-playstation (as in the 6.18 kernel) names the lightbar after the input device:
+	// "inputN:rgb:indicator" (DualSense, multicolor) or "inputN:red/green/blue" (DualShock 4)
+	char dir[1024];
+	snprintf(dir, sizeof(dir), "%s", led_path);
+	char *slash = strrchr(dir, '/');
+	if (!slash) return;
+	*slash = 0;
+
+	DIR *d = opendir(dir);
+	if (!d) return;
+
+	struct dirent *de;
+	while ((de = readdir(d)))
+	{
+		char *suffix = strchr(de->d_name, ':');
+		if (!suffix) continue;
+
+		char base[1024];
+		snprintf(base, sizeof(base), "%s/%.*s", dir, (int)(suffix - de->d_name), de->d_name);
+		if (!strcmp(suffix, ":rgb:indicator"))
+		{
+			snprintf(path, sizeof(path), "%s/%s/multi_intensity", dir, de->d_name);
+			FILE* f = fopen(path, "w");
+			if (f)
+			{
+				fprintf(f, "%d %d %d", r, g, b);
+				fclose(f);
+			}
+			set_led(base, ":rgb:indicator", (r || g || b) ? 255 : 0);
+			break;
+		}
+
+		if (!strcmp(suffix, ":red"))
+		{
+			set_led(base, ":blue", b);
+			set_led(base, ":green", g);
+			set_led(base, ":red", r);
+			break;
+		}
+	}
+	closedir(d);
+}
+
 static void update_num_hw(int dev, int num)
 {
 	char *led_path;
@@ -2515,9 +2578,7 @@ static void update_num_hw(int dev, int num)
 			if (set_led(led_path, ":player_id", (num > 5) ? 0 : num))
 			{
 				//duslsense
-				set_led(led_path, ":blue", (num == 0) ? 128 : 64);
-				set_led(led_path, ":green", (num == 0) ? 128 : 64);
-				set_led(led_path, ":red", (num == 0) ? 128 : 0);
+				set_lightbar(led_path, (num == 0) ? 128 : 0, (num == 0) ? 128 : 64, (num == 0) ? 128 : 64);
 			}
 			else
 			{
@@ -2534,9 +2595,7 @@ static void update_num_hw(int dev, int num)
 					{ 0x00, 0x00, 0x00 }  // none
 				};
 
-				set_led(led_path, ":blue", color_code[num][2]);
-				set_led(led_path, ":green", color_code[num][1]);
-				set_led(led_path, ":red", color_code[num][0]);
+				set_lightbar(led_path, color_code[num][0], color_code[num][1], color_code[num][2]);
 			}
 		}
 	}
@@ -2903,6 +2962,8 @@ static void input_cb(struct input_event *ev, struct input_absinfo *absinfo, int 
 	{
 		input[dev].osd_hold_timer = 0;
 		input[dev].gcdb_mmap = 0;
+		memset(input[dev].right_directions, 0, sizeof(input[dev].right_directions));
+		input[dev].misc1 = 0;
 		if (input[dev].quirk == QUIRK_TOUCHGUN)
 		{
 			memset(input[dev].mmap, 0, sizeof(input[dev].mmap));
@@ -2917,8 +2978,27 @@ static void input_cb(struct input_event *ev, struct input_absinfo *absinfo, int 
 			int loaded_saved_map = 0;
 			memset(input[dev].mmap, 0, sizeof(input[dev].mmap));
 			build_map_name(legacy_name, dev, 1, 3);
-			if (load_map(get_map_name(dev, 1), &input[dev].mmap, sizeof(input[dev].mmap)))
+			system_map_file saved_map = {};
+			const int file_size = load_map(get_map_name(dev, 1), NULL, 0);
+			const int saved_size = load_map(get_map_name(dev, 1), &saved_map, sizeof(saved_map));
+			if (saved_size)
 			{
+				memcpy(input[dev].mmap, saved_map.map, sizeof(input[dev].mmap));
+				const bool directions_only = saved_map.magic == RIGHT_DIRECTIONS_MAGIC &&
+					file_size == sizeof(saved_map) - sizeof(saved_map.misc1);
+				const bool has_misc1 = saved_map.magic == MISC1_MAGIC && file_size == sizeof(saved_map);
+				if (saved_size == file_size && (directions_only || has_misc1))
+				{
+					bool valid = true;
+					for (int direction = 0; direction < 4; direction++)
+						if (saved_map.directions[direction] > KEY_MAX) valid = false;
+					if (has_misc1 && saved_map.misc1 > KEY_MAX) valid = false;
+					if (valid)
+					{
+						memcpy(input[dev].right_directions, saved_map.directions, sizeof(saved_map.directions));
+						if (has_misc1) input[dev].misc1 = saved_map.misc1;
+					}
+				}
 				loaded_saved_map = 1;
 			}
 			else
@@ -2928,7 +3008,7 @@ static void input_cb(struct input_event *ev, struct input_absinfo *absinfo, int 
 					loaded_saved_map = 1;
 					default_v3_stick(dev, pool[sub_dev].fd, input[dev].mmap);
 				}
-				else if (gcdb_map_for_controller(input[sub_dev].bustype, input[sub_dev].vid, input[sub_dev].pid, input[sub_dev].gcdb_version, pool[sub_dev].fd, input[dev].mmap))
+				else if (gcdb_map_for_controller(input[sub_dev].bustype, input[sub_dev].vid, input[sub_dev].pid, input[sub_dev].gcdb_version, pool[sub_dev].fd, input[dev].mmap, input[dev].right_directions, &input[dev].misc1))
 				{
 					input[dev].gcdb_mmap = 1;
 				}
@@ -2942,7 +3022,7 @@ static void input_cb(struct input_event *ev, struct input_absinfo *absinfo, int 
 			osd_map_fill_second(input[dev].mmap);
 			if (loaded_saved_map)
 			{
-				gcdb_show_string_for_ctrl_map(input[sub_dev].bustype, input[sub_dev].vid, input[sub_dev].pid, input[sub_dev].gcdb_version, pool[sub_dev].fd, input[sub_dev].name, input[dev].mmap);
+				gcdb_show_string_for_ctrl_map(input[sub_dev].bustype, input[sub_dev].vid, input[sub_dev].pid, input[sub_dev].gcdb_version, pool[sub_dev].fd, input[sub_dev].name, input[dev].mmap, input[dev].right_directions, input[dev].misc1);
 			}
 
 			apply_joycon_orientation(dev, input[dev].mmap, loaded_saved_map);
@@ -3018,7 +3098,7 @@ static void input_cb(struct input_event *ev, struct input_absinfo *absinfo, int 
 						if (input[dev].has_mmap == 1)
 						{
 							// not defined try to guess the mapping
-							map_joystick(input[dev].map, input[dev].mmap);
+							map_joystick(input[dev].map, input[dev].mmap, input[dev].right_directions, input[dev].misc1);
 						}
 						else
 						{
@@ -3038,11 +3118,13 @@ static void input_cb(struct input_event *ev, struct input_absinfo *absinfo, int 
 		input[dev].has_advanced_map = true;
 	}
 
+	const bool misc1_event = ev->type == EV_KEY && input[dev].misc1 && ev->code == input[dev].misc1;
 	if (!input[dev].num)
 	{
 		bool assign_btn = ((input[dev].quirk == QUIRK_PDSP || input[dev].quirk == QUIRK_MSSP) && (ev->type == EV_REL || ev->type == EV_KEY));
 		assign_btn |= (input[dev].quirk == QUIRK_LIGHTGUN_MOUSE && ev->type == EV_KEY && ev->value == 1 && ev->code == BTN_MOUSE);
 		assign_btn |= input[dev].force_joy && !menu_event;
+		assign_btn |= misc1_event && ev->value >= 1;
 
 		if (!assign_btn && ev->type == EV_KEY && ev->value >= 1 && ev->code >= 256)
 		{
@@ -3054,6 +3136,11 @@ static void input_cb(struct input_event *ev, struct input_absinfo *absinfo, int 
 			for (int i = SYS_BTN_L2; !assign_btn && i <= SYS_BTN_R3; i++)
 			{
 				if (ev->code == input[dev].mmap[i]) assign_btn = 1;
+			}
+
+			for (int i = 0; !assign_btn && i < 4; i++)
+			{
+				if (ev->code == input[dev].right_directions[i]) assign_btn = 1;
 			}
 		}
 
@@ -3195,7 +3282,8 @@ static void input_cb(struct input_event *ev, struct input_absinfo *absinfo, int 
 		case EV_KEY:
 
 			//joystick buttons, digital directions
-			if (ev->code >= 256 || (input[dev].force_joy && !menu_event))
+			if (ev->code >= 256 || (!(mapping && cancel) && input[dev].misc1 && ev->code == input[dev].misc1) ||
+				(input[dev].force_joy && !menu_event))
 			{
 				if (input[dev].lightgun_req && !user_io_osd_is_visible())
 				{
@@ -3527,7 +3615,11 @@ static void input_cb(struct input_event *ev, struct input_absinfo *absinfo, int 
 				const int64_t centred = value - ((int64_t)absinfo->minimum + absinfo->maximum) / 2;
 
 				int range = is_psx() ? 128 : 127;
-				value = (int)((centred * range) / hrange);
+
+				if (hrange == 0)
+					value = (int)((centred * range));
+				else
+					value = (int)((centred * range) / hrange);
 
 				// final check to eliminate additive error
 				if (value < -range) value = -range;
@@ -3666,11 +3758,14 @@ void send_map_cmd(int key)
 // add sequential suffixes for non-merged devices
 void make_unique(uint16_t vid, uint16_t pid, int type)
 {
-	int cnt = 0;
 	int lastmin = -1;
 	int min;
+	char base_id[NUMDEV][sizeof(input[0].id)];
+	bool done[NUMDEV] = {};
 
 	printf("make_unique(%04X,%04X,%d)\n", vid, pid, type);
+
+	for (int i = 0; i < NUMDEV; i++) strcpy(base_id[i], input[i].id);
 
 	while(1)
 	{
@@ -3696,7 +3791,15 @@ void make_unique(uint16_t vid, uint16_t pid, int type)
 		if (idx < 0) break;
 
 		lastmin = min;
-		sprintf(input[idx].id + strlen(input[idx].id), "/%d", cnt++);
+
+		int cnt = 0;
+		for (int i = 0; i < NUMDEV; i++)
+		{
+			if (done[i] && !strcmp(base_id[i], base_id[idx])) cnt++;
+		}
+
+		done[idx] = true;
+		sprintf(input[idx].id + strlen(input[idx].id), "/%d", cnt);
 	}
 }
 
@@ -3787,6 +3890,7 @@ void mergedevs()
 	make_unique(0x16D0, 0x127E, 1);  // Reflex Adapt to USB
 	make_unique(0x16D0, 0x1460, 1);  // Reflex Adapt Classic2USB
 	make_unique(0x1209, 0x595A, 1);  // RetroZord adapter
+	make_unique(0x303A, 0x83F7, 1);  // USB SuperSNAC Adapter
 
 	if (cfg.no_merge_vid)
 	{
@@ -5414,7 +5518,8 @@ int input_test(int getchar)
 						//Arduino and Teensy devices may share the same VID:PID, so additional field UNIQ is used to differentiate them
 						//Reflex Adapt also uses the UNIQ field to differentiate between device modes
 						//RetroZord Adapter also uses the UNIQ field to differentiate between device modes
-						if ((input[n].vid == 0x2341 || (input[n].vid == 0x16C0 && (input[n].pid>>8) == 0x4) || (input[n].vid == 0x16D0 && (input[n].pid == 0x127E || input[n].pid == 0x1460)) || (input[n].vid == 0x1209 && input[n].pid == 0x595A)) && strlen(uniq))
+						//USB SuperSNAC Adapter also uses the UNIQ field to differentiate between device modes
+						if ((input[n].vid == 0x2341 || (input[n].vid == 0x16C0 && (input[n].pid>>8) == 0x4) || (input[n].vid == 0x16D0 && (input[n].pid == 0x127E || input[n].pid == 0x1460)) || (input[n].vid == 0x1209 && input[n].pid == 0x595A) || (input[n].vid == 0x303A && input[n].pid == 0x83F7)) && strlen(uniq))
 						{
 							snprintf(input[n].idstr, sizeof(input[n].idstr), "%04x_%04x_%s", input[n].vid, input[n].pid, uniq);
 							char *p;

@@ -11,6 +11,7 @@
 #define CONFIG_ECS       8
 #define CONFIG_AGA       16
 #define CONFIG_CDTV      32
+#define CONFIG_CD32      64
 
 // the cartridge (memory bit 6) is the Action Replay (AR5.ROM, the DeMoN v2
 // build at $A80000), not HRTmon: the core's status bit 55

@@ -55,6 +55,7 @@ static int cfg_getline(char* line)
 		if (i >= (CFG_LINE_SIZE - 1)) ignore = 1;
 
 		if (CHAR_IS_LINEEND(c)) break;
+		if (c == '=') c = ' ';   // "name=value" reads as "name value", like "name = value"
 		if ((std::isspace(c) || std::isalnum(c)) && !ignore && !skip) line[i++] = c;
 	}
 	line[i] = 0;
@@ -205,6 +206,7 @@ vhd_error parse_vhd_config(drive_t *drive)
 		uint8_t heads;
 		uint16_t cylinders;
 	} parsed_values;
+	memset(&parsed_values, 0, sizeof(parsed_values));   // a value the .cfg leaves out (cylinders is optional) reads 0
 
 	// vhd_var_t defines the possible values that can be specified for a given image.
 	// If this file exists, both `sectors` and `heads` must be defined for it to parse
@@ -227,8 +229,15 @@ vhd_error parse_vhd_config(drive_t *drive)
 
 	// find the length of the name before the extension
 	size_t name_len = ext - name;
+	// a name too long for the buffer is refused, not overflowed; the composed name is terminated
+	if (name_len + sizeof(".cfg") > sizeof(cfg_name))
+	{
+		printf("VHD CFG: %s: name too long for a .cfg\n", name);
+		return VHD_NO_CONFIG;
+	}
 	strncpy(cfg_name, name, name_len);
 	strncpy(cfg_name+name_len, ".cfg", 4);
+	cfg_name[name_len + 4] = 0;
 
 	vhd_error result = cfg_parse(cfg_name, vhd_vars, sizeof(vhd_vars)/sizeof(vhd_var_t));
 	if (result == VHD_NOERROR)
