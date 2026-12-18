@@ -7,6 +7,8 @@
 using wiimote_input_callback = void (*)(struct input_event *, struct input_absinfo *, int, bool);
 
 void wiimote_input_reset();
+// Takes ownership of fd; sensors are matched to IR nodes by Bluetooth identity.
+void wiimote_input_add_accelerometer(int fd, const char *uniq);
 bool wiimote_input_active(int idx);
 void wiimote_input_init(int idx);
 void wiimote_input_load_calibration(int idx, const char *name);
