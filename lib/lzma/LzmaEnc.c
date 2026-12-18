@@ -2828,9 +2828,13 @@ SRes LzmaEnc_CodeOneMemBlock(CLzmaEncHandle pp, BoolInt reInit,
   p->rc.outStream = &outStream.vt;
 
   if (desiredPackSize == 0)
+  {
+    p->rc.outStream = NULL;
     return SZ_ERROR_OUTPUT_EOF;
+  }
 
   res = LzmaEnc_CodeOneBlock(p, desiredPackSize, *unpackSize);
+  p->rc.outStream = NULL;
   
   *unpackSize = (UInt32)(p->nowPos64 - nowPos64);
   *destLen -= outStream.rem;
@@ -2945,6 +2949,7 @@ SRes LzmaEnc_MemEncode(CLzmaEncHandle pp, Byte *dest, SizeT *destLen, const Byte
     if (res == SZ_OK && p->nowPos64 != srcLen)
       res = SZ_ERROR_FAIL;
   }
+  p->rc.outStream = NULL;
 
   *destLen -= outStream.rem;
   if (outStream.overflow)
