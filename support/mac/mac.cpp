@@ -11,6 +11,7 @@
 #include "mac.h"
 #include "mac_eth.h"
 #include "mac_disk.h"
+#include "../bebox/bebox.h"
 
 static char is_core_named(const char *n)
 {
@@ -73,7 +74,7 @@ static int mac_cd_ok(void)      { return is_mac_scsi_family(); }
 static int mac_toolbox_ok(void) { static int macplus = -1; if (macplus < 0) macplus = is_core_named("macplus"); return mac_cd_ok() && !macplus; }
 
 int mac_toolbox_slot()    { return mac_toolbox_ok() ? MAC_TOOLBOX_SLOT    : -1; }
-int mac_cdrom_slot()      { return mac_cd_ok()      ? MAC_CDROM_SLOT      : -1; }
+int mac_cdrom_slot()      { return is_bebox() ? BEBOX_CDROM_SLOT : (mac_cd_ok() ? MAC_CDROM_SLOT : -1); }
 int mac_cd_toolbox_slot() { return mac_toolbox_ok() ? MAC_CD_TOOLBOX_SLOT : -1; }
 
 // CD image translation on the CD-ROM slot: CUE/CHD/raw-2352 become a flat
@@ -94,6 +95,7 @@ int mac_mount_hook(int index, const char *name, fileTYPE *f, int *writable)
 		FileClose(f);
 		return 0;
 	}
+	else if (is_bebox()) *writable = 0;
 	return 1;
 }
 

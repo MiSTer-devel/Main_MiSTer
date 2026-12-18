@@ -37,6 +37,8 @@
 #include "support/decalpha/decalpha.h"
 #include "support/decalpha/decalpha_enet.h"
 #include "support/xl1200/xl1200.h"
+#include "support/bebox/bebox.h"
+#include "support/bebox/bebox_enet.h"
 
 // Archie support
 #include "support/archie/archie.h"
