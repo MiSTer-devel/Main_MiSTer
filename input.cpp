@@ -37,6 +37,7 @@
 #include "frame_timer.h"
 #include "scaler.h"
 #include "file_io.h"
+#include "wiimote_input.h"
 
 #define UINPUT_NAME "MiSTer virtual input"
 
@@ -1558,7 +1559,8 @@ static int grabbed = 1;
 void input_lightgun_save(int idx, int32_t *cal)
 {
 	static char name[128];
-	sprintf(name, "%s_gun_cal_%04x_%04x_v2.cfg", user_io_get_core_name(), input[idx].vid, input[idx].pid);
+	sprintf(name, "%s_gun_cal_%04x_%04x_v%d.cfg", user_io_get_core_name(), input[idx].vid, input[idx].pid,
+		input[idx].quirk == QUIRK_WIIMOTE ? 3 : 2);
 	FileSaveConfig(name, cal, 4 * sizeof(int32_t));
 	// Buttons and IR tracking can use separate input nodes (e.g. Wiimote).
 	// Update every node sharing this calibration file so it takes effect immediately.
@@ -1567,6 +1569,7 @@ void input_lightgun_save(int idx, int32_t *cal)
 		if (input[i].vid == input[idx].vid && input[i].pid == input[idx].pid)
 		{
 			memcpy(input[i].guncal, cal, sizeof(input[i].guncal));
+			if (input[i].quirk == QUIRK_WIIMOTE) wiimote_input_calibration_saved(i);
 		}
 	}
 }
@@ -1574,8 +1577,10 @@ void input_lightgun_save(int idx, int32_t *cal)
 static void input_lightgun_load(int idx)
 {
 	static char name[128];
-	sprintf(name, "%s_gun_cal_%04x_%04x_v2.cfg", user_io_get_core_name(), input[idx].vid, input[idx].pid);
-	FileLoadConfig(name, input[idx].guncal, 4 * sizeof(int32_t));
+	sprintf(name, "%s_gun_cal_%04x_%04x_v%d.cfg", user_io_get_core_name(), input[idx].vid, input[idx].pid,
+		input[idx].quirk == QUIRK_WIIMOTE ? 3 : 2);
+	if (input[idx].quirk == QUIRK_WIIMOTE) wiimote_input_load_calibration(idx, name);
+	else FileLoadConfig(name, input[idx].guncal, 4 * sizeof(int32_t));
 }
 
 int input_has_lightgun()
@@ -5172,6 +5177,7 @@ int input_test(int getchar)
 		}
 
 		memset(input, 0, sizeof(input));
+		wiimote_input_reset();
 
 		clear_mapping_current_input();
 		clear_mapping_osd_hold_capture();
@@ -5322,10 +5328,11 @@ int input_test(int getchar)
 							{
 								input[n].quirk = QUIRK_WIIMOTE;
 								input[n].guncal[0] = 0;
-								input[n].guncal[1] = 767;
+								input[n].guncal[1] = 65535;
 								input[n].guncal[2] = 1;
-								input[n].guncal[3] = 1023;
+								input[n].guncal[3] = 65535;
 								input_lightgun_load(n);
+								wiimote_input_init(n);
 							}
 						}
 
@@ -5698,12 +5705,20 @@ int input_test(int getchar)
 									return ev.code;
 								}
 							}
-							else if (ev.type)
+							// EV_SYN is zero. Wiimote IR needs SYN_REPORT to emit a
+							// complete position and SYN_DROPPED to resynchronise.
+							else if (ev.type || wiimote_input_active(i))
 							{
 								int dev = i;
 								if (!JOYCON_COMBINED(i) && input[dev].bind >= 0) dev = input[dev].bind;
 
 								int noabs = 0;
+
+								if (wiimote_input_active(i) && (ev.type == EV_ABS || ev.type == EV_SYN))
+								{
+									wiimote_input_process(i, dev, ev, input_cb);
+									continue;
+								}
 
 								if (input[i].quirk == QUIRK_DS4TOUCH && ev.type == EV_KEY)
 								{
@@ -5796,23 +5811,7 @@ int input_test(int getchar)
 										if (input[i].quirk == QUIRK_WIIMOTE)
 										{
 											input[dev].lightgun = 0;
-											if (absinfo.maximum == 1023 || absinfo.maximum == 767)
-											{
-												if (ev.code == 16)
-												{
-													ev.value = absinfo.maximum - ev.value;
-													ev.code = 0;
-													input[dev].lightgun = 1;
-												}
-												else if (ev.code == 17)
-												{
-													ev.code = 1;
-													input[dev].lightgun = 1;
-												}
-												// other 3 IR tracking aren't used
-												else continue;
-											}
-											else if (absinfo.maximum == 62)
+											if (absinfo.maximum == 62)
 											{
 												//LT/RT analog
 												continue;
@@ -6017,25 +6016,6 @@ int input_test(int getchar)
 											if (ev.code == (input[dev].mmap[SYS_BTN_X] & 0xFFFF)) set_rumble(n, (rumble_val & 0xFF00) | ((ev.value) ? 0xFF : 0x00));
 											if (ev.code == (input[dev].mmap[SYS_BTN_Y] & 0xFFFF)) set_rumble(n, (rumble_val & 0xFF) | ((ev.value) ? 0xFF00 : 0x00));
 										}
-									}
-								}
-
-								if (ev.type == EV_ABS && input[i].quirk == QUIRK_WIIMOTE && input[dev].lightgun)
-								{
-									menu_lightgun_cb(i, ev.type, ev.code, ev.value);
-
-									// don't pass IR tracking to OSD
-									if (user_io_osd_is_visible()) continue;
-
-									if (!ev.code)
-									{
-										absinfo.minimum = input[i].guncal[2];
-										absinfo.maximum = input[i].guncal[3];
-									}
-									else
-									{
-										absinfo.minimum = input[i].guncal[0];
-										absinfo.maximum = input[i].guncal[1];
 									}
 								}
 
