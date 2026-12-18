@@ -121,6 +121,33 @@ struct wiimote_ir_state
 		return value < 1 ? 1 : (value > maximum ? maximum : value);
 	}
 
+	// Shared by measured IR and the optional gyro-projected emitter rays.
+	bool calculate_position(int &x, int &y)
+	{
+		int dx = previous[1][0] - previous[0][0];
+		int dy = previous[1][1] - previous[0][1];
+		int span = dx * dx + dy * dy;
+		if (span < 8 * 8) return false;
+		// Twice the midpoint's offset from the optical centre (512,384).
+		// Projections onto the sensor-bar axes undo roll for both output modes.
+		int ox = previous[0][0] + previous[1][0] - 1024;
+		int oy = previous[0][1] + previous[1][1] - 768;
+		// Undo roll in camera-pixel units for the uncalibrated fallback. Divide
+		// by one bar length here, preserving distance-dependent midpoint motion.
+		// Rotate around the optical centre, then restore the camera coordinates
+		// and original X mirroring. Screen alignment still comes from calibration.
+		double separation = sqrt((double)span);
+		midpoint_separation = (int)(separation + 0.5);
+		midpoint_x = 1023 - (int)floor(512 + (ox * dx + oy * dy) / (2 * separation));
+		midpoint_y = (int)floor(384 + (-ox * dy + oy * dx) / (2 * separation));
+
+		// Calibrated coordinates divide by the squared separation, combining
+		// roll correction with distance normalisation. Keep the v3 scale intact.
+		x = limit(centre - divide_nearest((int64_t)scale * (ox * dx + oy * dy), 2 * span));
+		y = limit(centre + divide_nearest((int64_t)scale * (-ox * dy + oy * dx), 2 * span));
+		return true;
+	}
+
 	bool report(int &x, int &y)
 	{
 		if (dropped || !changed) return false;
@@ -195,24 +222,7 @@ struct wiimote_ir_state
 		}
 		have_pair = true;
 
-		// Twice the midpoint's offset from the optical centre (512,384).
-		// Projections onto the sensor-bar axes undo roll for both output modes.
-		int ox = point[first][0] + point[second][0] - 1024;
-		int oy = point[first][1] + point[second][1] - 768;
-		// Undo roll in camera-pixel units for the uncalibrated fallback. Divide
-		// by one bar length here, preserving distance-dependent midpoint motion.
-		// Rotate around the optical centre, then restore the camera coordinates
-		// and original X mirroring. Screen alignment still comes from calibration.
-		double separation = sqrt((double)span);
-		midpoint_separation = (int)(separation + 0.5);
-		midpoint_x = 1023 - (int)floor(512 + (ox * dx + oy * dy) / (2 * separation));
-		midpoint_y = (int)floor(384 + (-ox * dy + oy * dx) / (2 * separation));
-
-		// Calibrated coordinates divide by the squared separation, combining
-		// roll correction with distance normalisation. Keep the v3 scale intact.
-		x = limit(centre - divide_nearest((int64_t)scale * (ox * dx + oy * dy), 2 * span));
-		y = limit(centre + divide_nearest((int64_t)scale * (-ox * dy + oy * dx), 2 * span));
-		return true;
+		return calculate_position(x, y);
 	}
 };
 

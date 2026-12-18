@@ -37,6 +37,7 @@
 #include "scaler.h"
 #include "file_io.h"
 #include "wiimote_input.h"
+#include "wiimote_gyro.h"
 
 #define UINPUT_NAME "MiSTer virtual input"
 
@@ -5321,8 +5322,9 @@ int input_test(int getchar)
 							}
 							else if (strcasestr(input[n].name, "Motion Plus"))
 							{
-								// Gyroscope data is not used for gravity-based roll.
-								close(pool[n].fd);
+								// Motion Plus is used automatically when present.
+								// The gyro module owns and closes this descriptor.
+								wiimote_gyro_add(pool[n].fd, uniq);
 								pool[n].fd = -1;
 								continue;
 							}
@@ -5632,7 +5634,7 @@ int input_test(int getchar)
 
 		while (1)
 		{
-
+			if (!getchar) wiimote_input_poll(input_cb);
 			if (cfg.rumble && !is_menu())
 			{
 				for (int i = 0; i < NUMDEV; i++)
