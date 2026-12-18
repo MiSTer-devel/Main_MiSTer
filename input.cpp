@@ -3758,11 +3758,14 @@ void send_map_cmd(int key)
 // add sequential suffixes for non-merged devices
 void make_unique(uint16_t vid, uint16_t pid, int type)
 {
-	int cnt = 0;
 	int lastmin = -1;
 	int min;
+	char base_id[NUMDEV][sizeof(input[0].id)];
+	bool done[NUMDEV] = {};
 
 	printf("make_unique(%04X,%04X,%d)\n", vid, pid, type);
+
+	for (int i = 0; i < NUMDEV; i++) strcpy(base_id[i], input[i].id);
 
 	while(1)
 	{
@@ -3788,7 +3791,15 @@ void make_unique(uint16_t vid, uint16_t pid, int type)
 		if (idx < 0) break;
 
 		lastmin = min;
-		sprintf(input[idx].id + strlen(input[idx].id), "/%d", cnt++);
+
+		int cnt = 0;
+		for (int i = 0; i < NUMDEV; i++)
+		{
+			if (done[i] && !strcmp(base_id[i], base_id[idx])) cnt++;
+		}
+
+		done[idx] = true;
+		sprintf(input[idx].id + strlen(input[idx].id), "/%d", cnt);
 	}
 }
 
