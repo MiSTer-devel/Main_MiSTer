@@ -1307,6 +1307,7 @@ void user_io_init(const char *path, const char *xml)
 	sgi_enet_stop();
 	decalpha_enet_stop();
 	xl1200_enet_stop();
+	bebox_enet_stop();
 
 	// we need to set the directory to where the XML file (MRA) is
 	// not the RBF. The RBF will be in arcade, which the user shouldn't
@@ -1423,6 +1424,7 @@ void user_io_init(const char *path, const char *xml)
 	is_sgi_family();
 	is_decalpha();
 	is_xl1200();
+	is_bebox();
 	is_marty();
 	is_pcfx();
 	is_apple3();
@@ -1514,6 +1516,7 @@ void user_io_init(const char *path, const char *xml)
 				if (is_sgi_family()) sgi_enet_start();
 				if (is_decalpha()) decalpha_enet_start();
 				if (is_xl1200()) xl1200_enet_start();
+				if (is_bebox()) bebox_enet_start();
 
 				if (xml && isXmlName(xml) == 1)
 				{
