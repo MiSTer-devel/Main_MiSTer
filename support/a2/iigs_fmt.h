@@ -28,14 +28,15 @@ extern "C" {
 #define A2_NIB_TRACK_SIZE     6656
 #define A2_NIB_IMAGE_SIZE     (A2_TRACKS_525 * A2_NIB_TRACK_SIZE)       // 232960
 #define A2_BLOCK_SIZE         512
-#define A2_35_IMAGE_SIZE      819200                                    // 1600 * 512
+#define A2_35_SS_IMAGE_SIZE   409600                                    // 800 * 512 (400K single-sided)
+#define A2_35_IMAGE_SIZE      819200                                    // 1600 * 512 (800K double-sided)
 
 // ---- device classification ----
 typedef enum {
 	DC_UNKNOWN = 0,
 	DC_HDD,          // raw ProDOS blocks, any size
 	DC_FLOPPY_525,   // 140K logical / NIB / 5.25" WOZ
-	DC_FLOPPY_35,    // 800K logical / 3.5" WOZ
+	DC_FLOPPY_35,    // 400K or 800K logical / 3.5" WOZ
 } DiskClass;
 
 // Classify a disk image from its leading bytes + size (+ optional extension)
@@ -122,18 +123,18 @@ size_t a2_nib_to_woz525(uint8_t *woz, size_t woz_cap, const uint8_t *nib);
 size_t a2_dsk_to_woz525(uint8_t *woz, size_t woz_cap, const uint8_t *dsk);
 int    a2_woz525_to_dsk(uint8_t *dsk, const uint8_t *woz, size_t woz_size);
 
-// ---- 3.5" 800K (ProDOS-order PO <-> WOZ2), Apple zoned GCR ----
-// po is an 819200-byte ProDOS-order image (double-sided, 1600 blocks). The WOZ
-// is a standard 160-track WOZ2; encode/decode are exact inverses. Apple 3.5"
-// GCR (6-and-2 + 3-register scrambling checksum) ported from Clemens/CiderPress.
-// Buffer the WOZ at >= 1.4MB. Returns bytes written / 0.
+// ---- 3.5" 400K / 800K (ProDOS-order PO <-> WOZ2), Apple zoned GCR ----
+// po is an 819200-byte (800K, sides=2, fmt=0x22) or 409600-byte (400K, sides=1,
+// fmt=0x02, Side 1 TMAP=0xFF) ProDOS-order image. Buffer WOZ at >= 1.4MB.
 size_t a2_po_to_woz35(uint8_t *woz, size_t woz_cap, const uint8_t *po);
+size_t a2_po_to_woz35_sized(uint8_t *woz, size_t woz_cap, const uint8_t *po, size_t po_len);
 int    a2_woz35_to_po(uint8_t *po, const uint8_t *woz, size_t woz_size);
 
 // ---- per-track decode + LBA mapping (for floppy write-back) ----
-// Map a WOZ file LBA (512-block index) to its track index, or -1 (header/unmapped).
+// Map a WOZ file LBA (512-block index) to its track index (0..34 for 5.25",
+// TMAP nt 0..159 for 3.5"), or -1 (header/unmapped).
 int a2_woz_track_for_lba(const uint8_t *woz, size_t woz_size, uint32_t lba);
-// 3.5": decode one track into po (819200); reports the ProDOS block range written.
+// 3.5": decode one track into po (409600 or 819200); reports the ProDOS block range written.
 int a2_woz35_decode_track(const uint8_t *woz, size_t woz_size, int track, uint8_t *po,
                           int *base_block, int *block_count);
 // Per-track masked variants: write into compact track_out (<= 12*512 for 3.5", 4096 for 5.25")

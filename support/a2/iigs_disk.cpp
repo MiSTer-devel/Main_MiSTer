@@ -26,6 +26,8 @@ static int        g_wb_kind[16]  = {};  // 1 = 3.5", 2 = 5.25"
 static int64_t    g_wb_off[16]   = {};  // header offset within the source file
 static int        g_wb_order[16] = {};  // 5.25 source order: 0 = DOS, 1 = ProDOS
 static int        g_wb_nib[16]   = {};  // 5.25 source is NIB (.nib / 2MG fmt 2): persist 6656B/track
+static uint8_t   *g_dc42_pay[16] = {};  // 400K/800K DC42 payload mirror for header checksum write-back
+static size_t     g_dc42_len[16] = {};  // 400K (409600) or 800K (819200) DC42 payload byte length
 
 static int eqi(const char *a, const char *b) { return a && b && !strcasecmp(a, b); }
 
@@ -82,7 +84,9 @@ static void reject(const char *msg)
 void iigs_unmount(int index)
 {
 	if (index < 0 || index >= 16) return;
-	if (g_woz[index]) { free(g_woz[index]); g_woz[index] = NULL; }
+	if (g_woz[index])      { free(g_woz[index]);      g_woz[index] = NULL; }
+	if (g_dc42_pay[index]) { free(g_dc42_pay[index]); g_dc42_pay[index] = NULL; }
+	g_dc42_len[index] = 0;
 	g_woz_sz[index] = 0;
 	g_hdr_off[index] = 0;
 	g_mode[index] = 0;
@@ -140,12 +144,12 @@ static uint8_t *build_woz(int kind, A2SectorOrder order_525,
 	}
 
 	if (kind == 1) {
-		// 3.5": need an 800K ProDOS image
-		if (pay_len != A2_35_IMAGE_SIZE || order_nib) return NULL;
+		// 3.5": 400K single-sided or 800K double-sided ProDOS image
+		if ((pay_len != A2_35_IMAGE_SIZE && pay_len != A2_35_SS_IMAGE_SIZE) || order_nib) return NULL;
 		size_t cap = 2 * 1024 * 1024;
 		uint8_t *woz = (uint8_t *)malloc(cap);
 		if (!woz) return NULL;
-		size_t n = a2_po_to_woz35(woz, cap, pay);
+		size_t n = a2_po_to_woz35_sized(woz, cap, pay, pay_len);
 		if (!n) { free(woz); return NULL; }
 		*out_sz = n;
 		return woz;
@@ -206,16 +210,18 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
 		if (is_2mg && m.format != 1) { reject("This 2MG is DOS/NIB order; not a ProDOS hard-disk image."); return IIGS_REJECT; }
 		if (eqi(ext, "do")) { reject("DOS-order disk — load it in a 5.25\" drive, not a hard disk."); return IIGS_REJECT; }
 
+		int is_optical = eqi(ext, "iso") || eqi(ext, "cdr") || eqi(ext, "toast");
 		int64_t off = 0;
 		if (is_2mg)       off = m.data_offset;
 		else if (is_dc42) off = 84;
-		if (off == 0) return IIGS_PASSTHRU;   // raw .po/.hdv: generic path serves it
+		if (off == 0 && !is_optical) return IIGS_PASSTHRU;   // raw .po/.hdv/.img: generic path serves it
 
-		int hdd_w        = (!is_dc42 && !(is_2mg && m.write_protected)) ? FileCanWrite(name) : 0;
+		int hdd_w        = (!is_optical && !is_dc42 && !(is_2mg && m.write_protected)) ? FileCanWrite(name) : 0;
 		g_mode[index]    = 0;
 		g_hdr_off[index] = off;
 		g_wb_ok[index]   = hdd_w;
-		f->size          = is_2mg ? (int64_t)m.data_len : (int64_t)d_dc42.data_size;
+		if (is_2mg)       f->size = (int64_t)m.data_len;
+		else if (is_dc42) f->size = (int64_t)d_dc42.data_size;
 		*out_writable    = hdd_w;
 		printf("IIgs: HDD slot %d, header offset %lld, payload %lld bytes, %s\n",
 		       index, (long long)off, (long long)f->size, hdd_w ? "read-write" : "read-only");
@@ -259,7 +265,7 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
 	DiskClass cls = iigs_classify(head, hn, f->size, ext);
 	int want_cls = (kind == 1) ? DC_FLOPPY_35 : DC_FLOPPY_525;
 	if (cls != want_cls) {
-		reject(kind == 1 ? "3.5\" drive needs an 800K disk image."
+		reject(kind == 1 ? "3.5\" drive needs a 400K or 800K disk image."
 		                 : "5.25\" drive needs a 140K disk image.");
 		return IIGS_REJECT;
 	}
@@ -270,8 +276,10 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
 
 	// Determine the write-back descriptor before consuming `raw`.
 	int wb_off = 0, wb_order = (kind == 1) ? 1 : 0, wb_ok = 0, wb_nib = 0;
+	size_t wb_dc42_len = 0;
 	A2SectorOrder order_525 = A2_ORDER_UNKNOWN;
 	TwoMG mm;
+	DC42 dc;
 	if (twomg_parse(raw, raw_len, &mm)) {
 		wb_off = (int)mm.data_offset;
 		if (mm.format == 2)      { wb_ok = 1; wb_nib = 1; }       // NIB payload: per-track re-nibblize
@@ -283,8 +291,15 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
 			}
 		}
 		if (mm.write_protected) wb_ok = 0;
-	} else if (dc42_probe(raw, raw_len)) {
-		wb_ok = 0;                                                // DC42: read-only (stale checksum)
+	} else if (dc42_parse(raw, raw_len, &dc)) {
+		if (kind == 1 && dc.tag_size == 0 &&
+		    (dc.data_size == A2_35_IMAGE_SIZE || dc.data_size == A2_35_SS_IMAGE_SIZE)) {
+			wb_off      = 84;
+			wb_ok       = 1;
+			wb_dc42_len = dc.data_size;
+		} else {
+			wb_ok = 0;
+		}
 	} else if (raw_len == A2_NIB_IMAGE_SIZE) {
 		wb_ok = 1; wb_nib = 1;                                    // .nib: per-track re-nibblize
 	} else {
@@ -303,11 +318,17 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
 	}
 	// Mac LC: converted images stay read-only until write-back is verified there.
 	if (a2_core_kind() == 3 || !FileCanWrite(name)) wb_ok = 0;
+	uint8_t *dc42_mirror = NULL;
+	if (wb_ok && wb_dc42_len) {
+		dc42_mirror = (uint8_t *)malloc(wb_dc42_len);
+		if (dc42_mirror) memcpy(dc42_mirror, raw + 84, wb_dc42_len);
+		else             { wb_ok = 0; wb_dc42_len = 0; }
+	}
 
 	size_t woz_sz = 0;
 	uint8_t *woz = build_woz(kind, order_525, raw, raw_len, &woz_sz);
 	free(raw);
-	if (!woz) { reject("Could not convert this disk to WOZ."); return IIGS_REJECT; }
+	if (!woz) { if (dc42_mirror) free(dc42_mirror); reject("Could not convert this disk to WOZ."); return IIGS_REJECT; }
 	if (!wb_ok && woz_sz >= 80) {
 		woz[22] = 1;
 		uint32_t crc = woz_crc32(woz + 12, woz_sz - 12);
@@ -325,6 +346,8 @@ int iigs_mount(int index, const char *name, fileTYPE *f, int *out_writable)
 	g_wb_off[index]  = wb_off;
 	g_wb_order[index] = wb_order;
 	g_wb_nib[index]  = wb_nib;
+	g_dc42_pay[index] = dc42_mirror;
+	g_dc42_len[index] = wb_dc42_len;
 	f->size = (int64_t)woz_sz;            // core sees the WOZ size
 	*out_writable = wb_ok;                // writable only if write-back is supported
 	printf("IIgs: floppy slot %d converted to WOZ (%zu bytes), %s\n",
@@ -408,16 +431,34 @@ void iigs_write(int disk, fileTYPE *f, uint64_t lba, int ack)
 		uint16_t valid_mask = 0;
 		int got = a2_woz35_decode_track_masked(g_woz[disk], g_woz_sz[disk], t,
 		                                       trk_po, &base, &cnt, &valid_mask);
+		bool wrote_any = false;
 		if (cnt > 0 && got == cnt) {
-			if (FileSeek(f, g_wb_off[disk] + (int64_t)base * 512, SEEK_SET))
+			if (FileSeek(f, g_wb_off[disk] + (int64_t)base * 512, SEEK_SET)) {
 				FileWriteAdv(f, trk_po, (size_t)cnt * 512);
+				wrote_any = true;
+			}
+			if (g_dc42_pay[disk] && (size_t)(base + cnt) * 512 <= g_dc42_len[disk])
+				memcpy(g_dc42_pay[disk] + (size_t)base * 512, trk_po, (size_t)cnt * 512);
 		} else if (got > 0) {
 			for (int s = 0; s < cnt; s++) {
 				if ((valid_mask >> s) & 1U) {
-					if (FileSeek(f, g_wb_off[disk] + (int64_t)(base + s) * 512, SEEK_SET))
+					if (FileSeek(f, g_wb_off[disk] + (int64_t)(base + s) * 512, SEEK_SET)) {
 						FileWriteAdv(f, trk_po + (size_t)s * 512, 512);
+						wrote_any = true;
+					}
+					if (g_dc42_pay[disk] && (size_t)(base + s + 1) * 512 <= g_dc42_len[disk])
+						memcpy(g_dc42_pay[disk] + (size_t)base * 512 + (size_t)s * 512, trk_po + (size_t)s * 512, 512);
 				}
 			}
+		}
+		if (wrote_any && g_dc42_pay[disk] && g_dc42_len[disk]) {
+			uint32_t csum = dc42_checksum(g_dc42_pay[disk], g_dc42_len[disk]);
+			uint8_t be[4] = {
+				(uint8_t)((csum >> 24) & 0xff), (uint8_t)((csum >> 16) & 0xff),
+				(uint8_t)((csum >>  8) & 0xff), (uint8_t)(csum & 0xff)
+			};
+			if (FileSeek(f, 0x48, SEEK_SET))
+				FileWriteAdv(f, be, 4);
 		}
 	} else {
 		// 5.25": decode into a per-track DOS-order buffer and persist only
