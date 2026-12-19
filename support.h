@@ -103,6 +103,7 @@
 
 // NEC PC-FX support
 #include "support/pcfx/pcfx.h"
+#include "support/playdia/playdia.h"
 
 // VideoBrain support
 #include "support/videobrain/videobrain.h"
