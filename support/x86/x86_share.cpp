@@ -664,6 +664,12 @@ static int process_request(void *reqres_buffer)
 			break;
 		}
 
+		if (FileExists(path, 0) || PathIsDir(path, 0))
+		{
+			res = 5;
+			break;
+		}
+
 		if (!FileCreatePath(path))
 		{
 			res = 29;
@@ -762,12 +768,19 @@ static int process_request(void *reqres_buffer)
 	{
 		dbg_print("> AL_CREATE\n");
 
+		const bool must_be_new = buf[1]; // INT 21h function 5Bh
 		char dosname[11]; // the name DOS asked for: an alias stays an alias
 		dos_last_fcb(buf + 6, dosname);
 		char *path = find_path(buf + 6);
 		if (!*path)
 		{
 			res = 3;
+			break;
+		}
+
+		if (must_be_new && FileExists(path, 0))
+		{
+			res = 0x50;
 			break;
 		}
 
@@ -1184,7 +1197,7 @@ static int process_request(void *reqres_buffer)
 		char *path = find_path(buf+3, false); // the last name is the search pattern
 		if (!*path)
 		{
-			res = 0x12;
+			res = 3;
 			break;
 		}
 
@@ -1203,7 +1216,7 @@ static int process_request(void *reqres_buffer)
 		{
 			locks.erase(key);
 			printf("Couldn't open dir: %s\n", getFullPath(path));
-			res = 0x12;
+			res = 3;
 			break;
 		}
 
