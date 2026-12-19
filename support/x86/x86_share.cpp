@@ -187,10 +187,10 @@ static short get_fp()
 // alias: up to 6 characters, "~N", and up to 3 characters of extension, for
 // example "Quake 1.06 shareware.zip" -> QUAKE1~1.ZIP. Accented Latin letters
 // lose their accent, other characters DOS cannot show become '_'. Aliases are
-// given in the sorted order of the host names, after every real 8.3 name, so
-// the same folder content always gives the same aliases. Each DOS name found
-// in a request path is turned back into the host name it stands for. Unix
-// hidden names (starting with a dot) stay hidden, as before.
+// given in the sorted order of the host names, after every real 8.3 name. A file
+// then keeps its alias until the PC is reset. Each DOS name found in a request
+// path is turned back into the host name it stands for. Unix hidden names
+// (starting with a dot) stay hidden, as before.
 // ---------------------------------------------------------------------------
 
 struct dos_entry
@@ -293,6 +293,19 @@ static void make_alias(const char *name, std::set<std::string> &taken, std::map<
 	memset(fcb, '_', 11);
 }
 
+// The aliases in use: for each folder, host name -> DOS name. Programs make a list
+// first, then delete or move its files one after the other. If the numbers moved
+// up each time, the second one would be another file.
+struct alias_list
+{
+	std::map<std::string, std::string> names;
+	uint32_t used;
+};
+
+#define MAX_ALIAS_LISTS 256
+static std::map<std::string, alias_list> alias_lists; // by folder path, in upper case
+static uint32_t alias_clock = 0;
+
 // The host folder as DOS sees it (see above). False if it cannot be read.
 static bool dos_view(const char *dir, std::vector<dos_entry> &out, bool with_stat)
 {
@@ -318,11 +331,39 @@ static bool dos_view(const char *dir, std::vector<dos_entry> &out, bool with_sta
 		if (fits83(names[i].c_str(), out[i].fcb) && taken.insert(std::string(out[i].fcb, 11)).second) named[i] = true;
 	}
 
+	std::string key = dir;
+	for (char &c : key) c = toupper((unsigned char)c);
+	alias_list &aliases = alias_lists[key];
+	std::map<std::string, std::string> before;
+	before.swap(aliases.names);
+	aliases.used = ++alias_clock;
+	for (size_t i = 0; i < names.size(); i++)
+	{
+		if (named[i]) continue;
+		auto a = before.find(names[i]);
+		if (a == before.end() || !taken.insert(a->second).second) continue;
+		memcpy(out[i].fcb, a->second.data(), 11);
+		aliases.names.insert(*a);
+		named[i] = true;
+	}
+
 	std::map<std::string, unsigned> next_num;
 	for (size_t i = 0; i < names.size(); i++)
 	{
-		if (!named[i]) make_alias(names[i].c_str(), taken, next_num, out[i].fcb);
+		if (!named[i])
+		{
+			make_alias(names[i].c_str(), taken, next_num, out[i].fcb);
+			aliases.names[names[i]] = std::string(out[i].fcb, 11);
+		}
 		if (with_stat && stat64((full + "/" + names[i]).c_str(), &out[i].st) < 0) memset(&out[i].st, 0, sizeof(out[i].st));
+	}
+
+	if (aliases.names.empty()) alias_lists.erase(key);
+	else if (alias_lists.size() > MAX_ALIAS_LISTS)
+	{
+		auto oldest = alias_lists.begin();
+		for (auto l = alias_lists.begin(); l != alias_lists.end(); ++l) if (l->second.used < oldest->second.used) oldest = l;
+		alias_lists.erase(oldest);
 	}
 	return true;
 }
@@ -405,8 +446,9 @@ static bool fcb_match(const char *fcb, const char *flt)
 // it stands for: the same name in another case, or the long name behind an
 // alias. Names that do not exist yet and wildcard patterns stay as they are,
 // and so does the last name when resolve_last is false (search patterns).
-// A name holding a '~' is always looked up among the aliases first, so that
-// the short names a FAT file system keeps on disk never get in the way.
+// A name holding a '~' is always looked up among the aliases first. A FAT file
+// system also keeps short names of its own, with other numbers: false if only
+// such a name fits, as it belongs to another file.
 static bool resolve_dos_names(char *str, size_t size, bool resolve_last)
 {
 	std::string out(str, baselen);
@@ -430,6 +472,7 @@ static bool resolve_dos_names(char *str, size_t size, bool resolve_last)
 
 		char fcb[11];
 		std::vector<dos_entry> view;
+		bool found = false;
 		if (dos_fcb(name.data(), name.size(), fcb) && dos_view(out.c_str(), view, false))
 		{
 			for (const auto &v : view)
@@ -437,10 +480,12 @@ static bool resolve_dos_names(char *str, size_t size, bool resolve_last)
 				if (!memcmp(v.fcb, fcb, 11))
 				{
 					next = out + "/" + v.real;
+					found = true;
 					break;
 				}
 			}
 		}
+		if (!found && getPathStat(next.c_str())) return false;
 		out = next;
 	}
 
@@ -1431,6 +1476,7 @@ void x86_share_reset()
 {
 	open_file_handles.clear();
 	locks.clear();
+	alias_lists.clear();
 	next_fp = 1;
 	next_key = 1;
 }
