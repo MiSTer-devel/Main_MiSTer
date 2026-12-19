@@ -582,6 +582,14 @@ static uint32_t get_attr(char *path, uint16_t *time, uint16_t *date, uint32_t *s
 	return st->st_mode;
 }
 
+// DOS opens a program it is about to run with access mode 3. That is reading: as
+// it is, the mode would come back to the DOS driver, which then refuses to read.
+static int access_mode(uint16_t dos_mode)
+{
+	const int mode = dos_mode & 3;
+	return (mode == 3) ? O_RDONLY : mode;
+}
+
 static int process_request(void *reqres_buffer)
 {
 	static char str[1024];
@@ -715,7 +723,7 @@ static int process_request(void *reqres_buffer)
 			break;
 		}
 
-		int mode = attr & 3;
+		int mode = access_mode(attr);
 
 		short key = get_fp();
 		open_file_handles[key] = {};
@@ -839,7 +847,8 @@ static int process_request(void *reqres_buffer)
 			break;
 		}
 
-		int mode = openmode & 0x3;
+		int mode = access_mode(openmode);
+		const uint8_t reply_mode = (openmode & 0x7c) | mode;
 		uint16_t spopres = 0;
 
 		if (FileExists(path, 0))
@@ -896,7 +905,7 @@ static int process_request(void *reqres_buffer)
 		*buf++ = key >> 8;
 		*buf++ = spopres;
 		*buf++ = spopres >> 8;
-		*buf++ = openmode & 0x7f;
+		*buf++ = reply_mode;
 
 		reslen = 25;
 		res = 0;
