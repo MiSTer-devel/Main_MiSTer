@@ -2,16 +2,33 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
+#include <time.h>
 
 #include "wiimote_input.h"
 #include "wiimote_ir.h"
 #include "wiimote_gyro.h"
+#include "wiimote_filter.h"
+#include "cfg.h"
 #include "joymapping.h"
 #include "file_io.h"
 #include "menu.h"
 #include "user_io.h"
 
 static wiimote_ir_state wiimote_ir[NUMDEV];
+static struct
+{
+	wiimote_filter filter;
+	double target[2];
+	struct input_absinfo bounds[2];
+} wiimote_aim[NUMDEV];
+
+static uint64_t wiimote_input_time()
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (uint64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000;
+}
+
 static struct
 {
 	int fd;
@@ -24,7 +41,11 @@ void wiimote_input_reset()
 	wiimote_gyro_reset();
 	for (int i = 0; i < accelerometer_count; i++) close(wiimote_accelerometer[i].fd);
 	accelerometer_count = 0;
-	for (int i = 0; i < NUMDEV; i++) wiimote_ir[i].reset();
+	for (int i = 0; i < NUMDEV; i++)
+	{
+		wiimote_ir[i].reset();
+		wiimote_aim[i].filter.reset();
+	}
 }
 
 void wiimote_input_add_accelerometer(int fd, const char *uniq)
@@ -78,12 +99,14 @@ bool wiimote_input_active(int idx)
 
 void wiimote_input_calibration_saved(int idx)
 {
+	wiimote_aim[idx].filter.reset();
 	wiimote_ir[idx].calibrated = wiimote_ir_state::valid_calibration(input[idx].guncal);
 	wiimote_ir[idx].changed = true;
 }
 
 void wiimote_input_load_calibration(int idx, const char *name)
 {
+	wiimote_aim[idx].filter.reset();
 	int32_t cal[4];
 	wiimote_ir[idx].calibrated = FileLoadConfig(name, cal, sizeof(cal)) == sizeof(cal) &&
 		wiimote_ir_state::valid_calibration(cal);
@@ -110,14 +133,30 @@ void wiimote_input_init(int idx)
 	if (ioctl(pool[idx].fd, EVIOCGABS(ABS_HAT0X), &x) < 0 || x.maximum != 1023 ||
 		ioctl(pool[idx].fd, EVIOCGABS(ABS_HAT0Y), &y) < 0 || y.maximum != 767) return;
 	wiimote_ir[idx].active = true;
+	wiimote_aim[idx].filter.reset();
 	input[idx].lightgun = 1;
 	wiimote_ir_read(idx);
+}
+
+static void wiimote_input_send_filtered(int idx, struct input_event ev, wiimote_input_callback callback)
+{
+	auto &aim = wiimote_aim[idx];
+	for (int axis = 0; axis < 2; axis++)
+	{
+		ev.type = EV_ABS;
+		ev.code = axis;
+		ev.value = aim.bounds[axis].minimum + (int)lround(aim.filter.position[axis] *
+			(aim.bounds[axis].maximum - aim.bounds[axis].minimum));
+		callback(&ev, &aim.bounds[axis], idx, false);
+	}
 }
 
 static void wiimote_input_send(int idx, int dev, struct input_event ev,
 	wiimote_ir_state &ir, int x, int y, bool measured, wiimote_input_callback callback)
 {
 	input[dev].lightgun = 1;
+	struct input_absinfo bounds[2] = {};
+	int values[2] = {x, y};
 	for (int axis = 0; axis < 2; axis++)
 	{
 		ev.type = EV_ABS;
@@ -126,16 +165,51 @@ static void wiimote_input_send(int idx, int dev, struct input_event ev,
 		// F10 samples measured, corrected IR only. Gyro predictions must never
 		// become screen calibration samples, including in the fallback mode.
 		if (measured) menu_lightgun_cb(idx, ev.type, ev.code, ev.value);
-		if (user_io_osd_is_visible()) continue;
-		struct input_absinfo info = {};
+		struct input_absinfo &info = bounds[axis];
 		if (ir.calibrated)
 		{
 			info.minimum = input[idx].guncal[axis ? 0 : 2];
 			info.maximum = input[idx].guncal[axis ? 1 : 3];
 		}
 		else ir.uncalibrated_axis(axis, ev.value, info.minimum, info.maximum);
-		callback(&ev, &info, idx, false);
+		values[axis] = ev.value;
 	}
+	auto &aim = wiimote_aim[idx];
+	if (user_io_osd_is_visible())
+	{
+		aim.filter.reset();
+		return;
+	}
+	if (!measured || !cfg.wiimote_filter)
+	{
+		// Gyro prediction bypasses IR smoothing. Disabling the filter also
+		// sends mapped measurements directly and discards any filter history.
+		aim.filter.reset();
+		for (int axis = 0; axis < 2; axis++)
+		{
+			ev.type = EV_ABS;
+			ev.code = axis;
+			ev.value = values[axis];
+			callback(&ev, &bounds[axis], idx, false);
+		}
+		return;
+	}
+	for (int axis = 0; axis < 2; axis++)
+	{
+		const auto &info = bounds[axis];
+		if (info.maximum <= info.minimum)
+		{
+			aim.filter.reset();
+			return;
+		}
+		// Normalize after fallback/calibration mapping, before the shared input
+		// handler reduces precision to eight bits. Clamp as that handler does.
+		aim.target[axis] = fmax(0.0, fmin(1.0,
+			(double)(values[axis] - info.minimum) / (info.maximum - info.minimum)));
+		aim.bounds[axis] = info;
+	}
+	aim.filter.update(aim.target, wiimote_input_time());
+	wiimote_input_send_filtered(idx, ev, callback);
 }
 
 void wiimote_input_process(int idx, int dev, struct input_event ev, wiimote_input_callback callback)
@@ -160,6 +234,7 @@ void wiimote_input_process(int idx, int dev, struct input_event ev, wiimote_inpu
 		// while dropped is set, since the partial frame cannot be trusted.
 		ir.dropped = true;
 		ir.tracking_lost();
+		wiimote_aim[idx].filter.reset();
 		return;
 	}
 
@@ -182,7 +257,11 @@ void wiimote_input_process(int idx, int dev, struct input_event ev, wiimote_inpu
 	// calibration screen retain their last valid position until tracking resumes.
 	if (!ir.report(x, y))
 	{
-		if (!ir.have_pair) wiimote_gyro_lost(idx);
+		if (!ir.have_pair)
+		{
+			wiimote_aim[idx].filter.reset();
+			wiimote_gyro_lost(idx);
+		}
 		return;
 	}
 	wiimote_gyro_anchor(idx, ir.previous);
@@ -195,14 +274,35 @@ void wiimote_input_poll(wiimote_input_callback callback)
 	// identical coordinate events, but the cached pair is still valid.
 	for (int i = 0; i < NUMDEV; i++)
 	{
+		if (!cfg.wiimote_filter || user_io_osd_is_visible() || !wiimote_ir[i].active || !wiimote_ir[i].have_pair)
+			wiimote_aim[i].filter.reset();
 		if (wiimote_ir[i].active && wiimote_ir[i].have_pair)
 			wiimote_gyro_anchor(i, wiimote_ir[i].previous);
 	}
 	wiimote_gyro_poll(user_io_osd_is_visible());
-	if (user_io_osd_is_visible()) return;
+	if (user_io_osd_is_visible())
+	{
+		for (int i = 0; i < NUMDEV; i++) wiimote_aim[i].filter.reset();
+		return;
+	}
+	uint64_t now = wiimote_input_time();
 	for (int i = 0; i < NUMDEV; i++)
 	{
-		if (!wiimote_ir[i].active || wiimote_ir[i].have_pair) continue;
+		if (!wiimote_ir[i].active) continue;
+		if (wiimote_ir[i].have_pair)
+		{
+			auto &aim = wiimote_aim[i];
+			// evdev can stop sending events as soon as the raw aim stops. Keep
+			// settling its last target, but never replay F10 calibration samples.
+			if (aim.filter.valid && !aim.filter.settled &&
+				(now < aim.filter.time || now - aim.filter.time >= 8000))
+			{
+				aim.filter.update(aim.target, now);
+				struct input_event ev = {};
+				wiimote_input_send_filtered(i, ev, callback);
+			}
+			continue;
+		}
 		int points[2][2];
 		if (!wiimote_gyro_predict(i, points)) continue;
 		wiimote_ir_state predicted = wiimote_ir[i];

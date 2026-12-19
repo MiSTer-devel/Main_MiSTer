@@ -30,7 +30,7 @@ static uint64_t monotonic_us()
 
 static int sensor_for_node(int idx)
 {
-	if (!input[idx].mac[0]) return -1;
+	if (!cfg.wiimote_gyro || !input[idx].mac[0]) return -1;
 	for (int i = 0; i < sensor_count; i++)
 		if (!strcmp(sensors[i].uniq, input[idx].mac))
 			return i;
@@ -45,7 +45,7 @@ void wiimote_gyro_reset()
 
 void wiimote_gyro_add(int fd, const char *uniq)
 {
-	if (!uniq || !uniq[0] || sensor_count == NUMDEV)
+	if (!cfg.wiimote_gyro || !uniq || !uniq[0] || sensor_count == NUMDEV)
 	{
 		close(fd);
 		return;
@@ -77,7 +77,7 @@ void wiimote_gyro_poll(bool paused)
 	for (int i = 0; i < sensor_count; i++)
 	{
 		auto &sensor = sensors[i];
-		if (paused)
+		if (paused || !cfg.wiimote_gyro)
 		{
 			sensor.state.invalidate();
 			continue;

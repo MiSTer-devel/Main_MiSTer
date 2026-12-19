@@ -121,6 +121,8 @@ typedef struct {
 	uint8_t remember_last_core;
 	// Append optional settings so existing configuration members keep their offsets.
 	uint16_t wiimote_gyro_timeout;
+	uint8_t wiimote_gyro;
+	uint8_t wiimote_filter;
 } cfg_t;
 
 extern cfg_t cfg;
