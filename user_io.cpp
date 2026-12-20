@@ -1309,6 +1309,7 @@ void user_io_init(const char *path, const char *xml)
 	xl1200_enet_stop();
 	bebox_enet_stop();
 	skinkmax_enet_stop();
+	skinkmax_share_stop();
 
 	// we need to set the directory to where the XML file (MRA) is
 	// not the RBF. The RBF will be in arcade, which the user shouldn't
@@ -1519,7 +1520,11 @@ void user_io_init(const char *path, const char *xml)
 				if (is_decalpha()) decalpha_enet_start();
 				if (is_xl1200()) xl1200_enet_start();
 				if (is_bebox()) bebox_enet_start();
-				if (is_skinkmax()) skinkmax_enet_start();
+				if (is_skinkmax())
+				{
+					skinkmax_enet_start();
+					skinkmax_share_start();
+				}
 
 				if (xml && isXmlName(xml) == 1)
 				{

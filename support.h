@@ -41,6 +41,7 @@
 #include "support/bebox/bebox_enet.h"
 #include "support/skinkmax/skinkmax.h"
 #include "support/skinkmax/skinkmax_enet.h"
+#include "support/skinkmax/skinkmax_share.h"
 
 // Archie support
 #include "support/archie/archie.h"
