@@ -33,6 +33,7 @@
 #include <sys/statvfs.h>
 #include <time.h>
 
+#include <algorithm>
 #include <map>
 #include <string>
 #include <vector>
@@ -50,6 +51,7 @@ static uint8_t *shmem = 0;
 #define REQUEST_FLG     0
 #define REQUEST_BUFFER  4
 #define HDRLEN          8
+#define MAX_DATA        (SHMEM_SIZE-REQUEST_BUFFER-HDRLEN-1)
 #define DATA_BUFFER     (REQUEST_BUFFER+66)
 
 //#define DEBUG
@@ -449,6 +451,7 @@ static int process_request(void *reqres_buffer)
 	}
 
 	char *buf = ((char*)reqres_buffer) + 8;
+	len = std::min(len, MAX_DATA);
 	buf[len] = 0;
 
 	switch (func)
@@ -737,7 +740,7 @@ static int process_request(void *reqres_buffer)
 
 		uint32_t off;
 		memcpyb(&off, buf, 4);
-		uint16_t sz = buf[6] | (buf[7] << 8);
+		uint16_t sz = std::min<int>(*(uint16_t*)(buf + 6), MAX_DATA); // the mailbox ends there
 		dbg_print("  read %d bytes at %d\n", sz, off);
 
 		FileSeek(&open_file_handles[key], off, SEEK_SET);
@@ -769,7 +772,7 @@ static int process_request(void *reqres_buffer)
 
 		uint32_t off;
 		memcpyb(&off, buf, 4);
-		uint16_t sz = buf[6] | (buf[7] << 8);
+		uint16_t sz = std::min<int>(*(uint16_t*)(buf + 6), MAX_DATA - 8);
 		dbg_print("  write %d bytes at %d\n", sz, off);
 
 		FileSeek(&open_file_handles[key], off, SEEK_SET);
@@ -1167,6 +1170,17 @@ static int process_request(void *reqres_buffer)
 	return reslen;
 }
 
+// The mailbox is not ordinary memory: it only takes aligned accesses, any other one ends
+// the program (SIGBUS). The compiler and the C library make such accesses freely, so a
+// request is worked out on a copy. The copy is aligned like the mailbox and whole words
+// are copied, which keeps memcpy() on aligned accesses.
+static uint8_t request[SHMEM_SIZE] __attribute__((aligned(64)));
+
+static void copy_words(void *dst, const void *src, int len)
+{
+	memcpy(dst, src, (len + 3) & ~3);
+}
+
 void x86_share_poll()
 {
 	if (!shmem)
@@ -1186,7 +1200,12 @@ void x86_share_poll()
 
 			if (((req_id >> 16) & 0xFFFF) == 0xA55A && ((req_id + 77) & 0xFF) == ((req_id >> 8) & 0xFF))
 			{
-				process_request(shmem + REQUEST_BUFFER);
+				uint8_t *mailbox = shmem + REQUEST_BUFFER;
+				uint8_t *copy = request + REQUEST_BUFFER;
+				copy_words(copy, mailbox, HDRLEN);
+				copy_words(copy + HDRLEN, mailbox + HDRLEN, std::min<int>(*(uint16_t*)copy, MAX_DATA));
+
+				copy_words(mailbox, copy, HDRLEN + process_request(copy));
 				*(uint16_t*)(shmem + REQUEST_FLG + 2) = (uint16_t)req_id;
 			}
 		}
