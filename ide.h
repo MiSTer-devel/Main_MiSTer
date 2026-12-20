@@ -163,5 +163,7 @@ void ide_reset(uint8_t hotswap[4]);
 int ide_open(uint8_t unit, const char* filename);
 
 void ide_io(int num, int req);
+void ide_poll();
+void ide_flush();
 
 #endif

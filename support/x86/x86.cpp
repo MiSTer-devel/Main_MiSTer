@@ -861,6 +861,8 @@ uint16_t x86_ide_poll()
 
 		sd_req >>= 3;
 	}
+
+	ide_poll();
 	return sd_req;
 }
 
