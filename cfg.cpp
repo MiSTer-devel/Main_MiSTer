@@ -109,6 +109,9 @@ static const ini_var_t ini_vars[] =
 	{ "BT_RESET_BEFORE_PAIR", (void*)(&(cfg.bt_reset_before_pair)), UINT8, 0, 1 },
 	{ "WAITMOUNT", (void*)(&(cfg.waitmount)), STRING, 0, sizeof(cfg.waitmount) - 1 },
 	{ "RUMBLE", (void *)(&(cfg.rumble)), UINT8, 0, 1 },
+	{ "WIIMOTE_GYRO", (void*)(&(cfg.wiimote_gyro)), UINT8, 0, 1 },
+	{ "WIIMOTE_FILTER", (void*)(&(cfg.wiimote_filter)), UINT8, 0, 1 },
+	{ "WIIMOTE_GYRO_TIMEOUT", (void*)(&(cfg.wiimote_gyro_timeout)), UINT16, 100, 20000 },
 	{ "WHEEL_FORCE", (void*)(&(cfg.wheel_force)), UINT8, 0, 100 },
 	{ "WHEEL_RANGE", (void*)(&(cfg.wheel_range)), UINT16, 0, 1000 },
 	{ "HDMI_GAME_MODE", (void *)(&(cfg.hdmi_game_mode)), UINT8, 0, 1 },
@@ -622,6 +625,9 @@ void cfg_parse()
 	cfg.browse_expand = 1;
 	cfg.logo = 1;
 	cfg.rumble = 1;
+	cfg.wiimote_gyro = 1;
+	cfg.wiimote_filter = 1;
+	cfg.wiimote_gyro_timeout = 5000;
 	cfg.dpad_threshold = 50;
 	cfg.wheel_force = 50;
 	cfg.dvi_mode = 2;

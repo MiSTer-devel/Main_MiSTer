@@ -119,6 +119,10 @@ typedef struct {
 	uint32_t keyboard_as_joystick[256];
 	uint8_t sanity_check;
 	uint8_t remember_last_core;
+	// Append optional settings so existing configuration members keep their offsets.
+	uint16_t wiimote_gyro_timeout;
+	uint8_t wiimote_gyro;
+	uint8_t wiimote_filter;
 } cfg_t;
 
 extern cfg_t cfg;

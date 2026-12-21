@@ -9512,7 +9512,9 @@ int menu_lightgun_cb(int idx, uint16_t type, uint16_t code, int value)
 	if (type == EV_ABS)
 	{
 		if (code == 0 && value) gun_x = value;
-		if (code == 1 && value != 1023) gun_y = value;
+		// Wiimote positions are now normalised sensor-bar coordinates; the
+		// input path filters missing tracking before calling this callback.
+		if (code == 1 && (value != 1023 || input[idx].quirk == QUIRK_WIIMOTE)) gun_y = value;
 	}
 
 	if (type == EV_KEY)
