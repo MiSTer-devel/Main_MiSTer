@@ -16,6 +16,7 @@
 #include "menu.h"
 #include "shmem.h"
 #include "offload.h"
+#include "ide.h"
 
 #include "fpga_base_addr_ac5.h"
 #include "fpga_manager.h"
@@ -603,6 +604,7 @@ int fpga_get_hdmi_int()
 
 void reboot(int cold)
 {
+	ide_flush();
 	sync();
 	fpga_core_reset(1);
 
@@ -635,6 +637,7 @@ char *getappname()
 
 void app_restart(const char *path, const char *xml, const char *exe)
 {
+	ide_flush();
 	sync();
 	fpga_core_reset(1);
 

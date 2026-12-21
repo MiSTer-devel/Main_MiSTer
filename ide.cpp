@@ -137,6 +137,7 @@ static uint16_t ide_wait_req(ide_config *ide)
 
 int ide_img_mount(fileTYPE *f, const char *name, int rw)
 {
+	ide_flush();
 	FileClose(f);
 	int writable = 0, ret = 0;
 
@@ -469,6 +470,7 @@ void ide_img_set(uint32_t drvnum, fileTYPE *f, int cd, int sectors, int heads, i
 
 	drive_t *drive = &ide_inst[port].drive[drv];
 
+	ide_flush();
 	ide_inst[port].base = port ? IDE1_BASE : IDE0_BASE;
 	ide_inst[port].drive[drv].drvnum = drvnum;
 
@@ -803,6 +805,135 @@ inline uint16_t get_cnt(ide_config *ide)
 	return cnt;
 }
 
+// Write buffer of the hard disks. An O_SYNC write costs ~4 ms whatever its size, and the PC sends
+// 1 to 16 sectors at a time: gather them into runs, and write each run at once.
+#define WBUF_RUN_MAX 128 // sectors
+#define WBUF_RUNS    8
+#define WBUF_IDLE_MS 20
+#define WBUF_AGE_MS  500
+
+struct wrun_t
+{
+	uint32_t lba;
+	uint32_t cnt;
+	uint32_t seq;
+	unsigned long born;
+	uint8_t data[WBUF_RUN_MAX * 512];
+};
+
+// The runs of a disk never overlap.
+struct wbuf_t
+{
+	fileTYPE *f;
+	wrun_t *runs;
+	int pending;
+	uint32_t seq;
+	unsigned long last;
+};
+
+static wbuf_t wbuf[4] = {};
+
+static void wbuf_flush_run(wbuf_t *w, wrun_t *run)
+{
+	uint32_t cnt = run->cnt;
+	run->cnt = 0;
+	w->pending--;
+	if (!FileSeekLBA(w->f, run->lba) || FileWriteAdv(w->f, run->data, cnt * 512, -1) <= 0)
+	{
+		printf("IDE: failed to write %u sectors at %u\n", cnt, run->lba);
+	}
+}
+
+static wrun_t *wbuf_oldest(wbuf_t *w)
+{
+	wrun_t *old = 0;
+	for (int i = 0; i < WBUF_RUNS; i++)
+	{
+		wrun_t *run = &w->runs[i];
+		if (run->cnt && (!old || (int32_t)(run->seq - old->seq) < 0)) old = run;
+	}
+	return old;
+}
+
+static void wbuf_flush(wbuf_t *w)
+{
+	while (w->pending) wbuf_flush_run(w, wbuf_oldest(w));
+}
+
+static void wbuf_flush_overlap(wbuf_t *w, uint32_t lba, uint32_t cnt, wrun_t *keep)
+{
+	for (int i = 0; w->pending && i < WBUF_RUNS; i++)
+	{
+		wrun_t *run = &w->runs[i];
+		if (run != keep && run->cnt && lba < run->lba + run->cnt && run->lba < lba + cnt) wbuf_flush_run(w, run);
+	}
+}
+
+static int writehdd(drive_t *drive, uint32_t lba, uint32_t cnt, uint8_t *buf)
+{
+	wbuf_t *w = &wbuf[drive->drvnum];
+	fileTYPE *f = drive->f;
+
+	if (!w->runs) w->runs = (wrun_t*)calloc(WBUF_RUNS, sizeof(wrun_t));
+
+	if (!w->runs || !f->filp || (f->mode & O_ACCMODE) == O_RDONLY || ((__off64_t)(lba + cnt) << 9) > f->size)
+	{
+		wbuf_flush(w);
+		return FileSeekLBA(f, lba) ? FileWriteAdv(f, buf, cnt * 512, -1) : -1;
+	}
+
+	w->f = f;
+	w->last = GetTimer(0);
+
+	// goes on in a run, or right behind it?
+	wrun_t *run = 0;
+	for (int i = 0; i < WBUF_RUNS; i++)
+	{
+		wrun_t *r = &w->runs[i];
+		if (r->cnt && lba >= r->lba && lba <= r->lba + r->cnt && lba + cnt <= r->lba + WBUF_RUN_MAX) run = r;
+	}
+
+	wbuf_flush_overlap(w, lba, cnt, run);
+
+	if (!run)
+	{
+		if (w->pending == WBUF_RUNS) wbuf_flush_run(w, wbuf_oldest(w));
+		for (run = w->runs; run->cnt; run++) {}
+		run->lba = lba;
+		run->seq = w->seq++;
+		run->born = w->last;
+		w->pending++;
+	}
+
+	memcpy(run->data + (lba - run->lba) * 512, buf, cnt * 512);
+	if (run->cnt < lba + cnt - run->lba) run->cnt = lba + cnt - run->lba;
+	if (run->cnt == WBUF_RUN_MAX) wbuf_flush_run(w, run);
+	return cnt * 512;
+}
+
+// The data wait for 20 ms without a write, or for half a second at most.
+void ide_poll()
+{
+	for (int i = 0; i < 4; i++)
+	{
+		wbuf_t *w = &wbuf[i];
+		if (!w->pending) continue;
+
+		unsigned long now = GetTimer(0);
+		if (now - w->last >= WBUF_IDLE_MS) wbuf_flush(w);
+		else
+		{
+			wrun_t *old = wbuf_oldest(w);
+			if (now - old->born >= WBUF_AGE_MS) wbuf_flush_run(w, old);
+		}
+	}
+}
+
+void ide_flush()
+{
+	for (int i = 0; i < 4; i++) wbuf_flush(&wbuf[i]);
+}
+
 inline int readhdd(drive_t *drive, uint32_t lba, int cnt, uint8_t *buf)
 {
 	if (lba < drive->offset)
@@ -813,7 +944,9 @@ inline int readhdd(drive_t *drive, uint32_t lba, int cnt, uint8_t *buf)
 	}
 	else
 	{
-		return FileReadAdv(drive->f, buf, cnt * 512, -1);
+		lba -= drive->offset;
+		wbuf_flush_overlap(&wbuf[drive->drvnum], lba, cnt, 0);
+		return FileSeekLBA(drive->f, lba) ? FileReadAdv(drive->f, buf, cnt * 512, -1) : -1;
 	}
 }
 
@@ -923,7 +1056,8 @@ static int write_recv_block(ide_config *ide)
 	else
 	{
 		uint32_t lba = ide->xfer_lba;
-		if (!ide->null) ide->null = (lba < ide->drive[ide->regs.drv].offset) ? 0 : (FileWriteAdv(ide->drive[ide->regs.drv].f, ide_buf, cnt * 512, -1) <= 0);
+		drive_t *drive = &ide->drive[ide->regs.drv];
+		if (!ide->null) ide->null = (lba < drive->offset) ? 0 : (writehdd(drive, lba - drive->offset, cnt, ide_buf) <= 0);
 		lba += cnt;
 		ide->xfer_lba = lba;
 		ide->regs.sector_count -= cnt;
@@ -1148,6 +1282,7 @@ void ide_io(int num, int req)
 		ide->drive[1].playing = 0;
 		ide->drive[1].paused = 0;
 
+		ide_flush();
 		ide_get_regs(ide);
 		ide->regs.head = 0;
 		// ATAPI and the PCAT-286 BIOS expect code 01h after a reset
@@ -1201,6 +1336,8 @@ int ide_open(uint8_t unit, const char* filename)
 {
 	static fileTYPE hdd_file[4] = {};
 	chs_t chs = {};
+
+	ide_flush();
 
 	if (!is_minimig()
 	    || ((minimig_config.ide_cfg & 1) && minimig_config.hardfile[unit].cfg))
