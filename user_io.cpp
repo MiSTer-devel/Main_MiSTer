@@ -1427,6 +1427,7 @@ void user_io_init(const char *path, const char *xml)
 	is_bebox();
 	is_marty();
 	is_pcfx();
+	is_playdia();
 	is_apple3();
 	is_pc88();
 	is_st();
@@ -1654,6 +1655,7 @@ void user_io_init(const char *path, const char *xml)
 		user_io_send_rtc(3);
 		if (is_marty() && xml && isXmlName(xml) == 2) marty_mgl_premount();
 		if (is_pcfx() && xml && isXmlName(xml) == 2) pcfx_mgl_premount();
+		if (is_playdia() && xml && isXmlName(xml) == 2) playdia_mgl_premount();
 
 		// release reset
 		if (!is_minimig() && !is_st()) user_io_status_set("[0]", 0);
