@@ -19,6 +19,7 @@
 #include <math.h>
 
 #include "input.h"
+#include "input_hotplug.h"
 #include "autofire.h"
 #include "user_io.h"
 #include "menu.h"
@@ -36,6 +37,8 @@
 #include "frame_timer.h"
 #include "scaler.h"
 #include "file_io.h"
+#include "wiimote_input.h"
+#include "wiimote_gyro.h"
 
 #define UINPUT_NAME "MiSTer virtual input"
 
@@ -44,6 +47,7 @@ bool update_advanced_state(int devnum, uint16_t evcode, int evstate);
 char joy_bnames[NUMBUTTONS][32] = {};
 int  joy_bcount = 0;
 struct pollfd pool[NUMDEV + 3];
+static InputHotplug input_hotplug;
 int  xbe2_shift = 0;
 
 static bool gcdb_use_usb_bcd_device(uint16_t vid, uint16_t pid)
@@ -1449,14 +1453,14 @@ int mwd = -1;
 static int set_watch()
 {
 	mwd = -1;
-	mfd = inotify_init1(IN_CLOEXEC);
+	mfd = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
 	if (mfd < 0)
 	{
 		printf("ERR: inotify_init");
 		return -1;
 	}
 
-	mwd = inotify_add_watch(mfd, "/dev/input", IN_MODIFY | IN_CREATE | IN_DELETE);
+	mwd = inotify_add_watch(mfd, "/dev/input", IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO);
 
 	if (mwd < 0)
 	{
@@ -1472,64 +1476,29 @@ static int set_watch()
 
 static int check_devs()
 {
+	PROFILE_FUNCTION();
 	int result = 0;
-	int length, i = 0;
-	char buffer[BUF_LEN];
-	length = read(mfd, buffer, BUF_LEN);
-
+	alignas(struct inotify_event) char buffer[BUF_LEN];
+	int length = read(mfd, buffer, sizeof(buffer));
 	if (length < 0)
 	{
-		printf("ERR: read\n");
+		if (errno != EAGAIN && errno != EINTR) printf("ERR: input inotify read\n");
 		return 0;
 	}
 
-	while (i<length)
+	for (int i = 0; i < length;)
 	{
-		struct inotify_event *event = (struct inotify_event *) &buffer[i];
-		if (event->len)
+		const auto *event = reinterpret_cast<const struct inotify_event *>(&buffer[i]);
+		if (event->mask & IN_Q_OVERFLOW) result = 1;
+		// js nodes and by-id/by-path links are not opened by this input loop.
+		if (event->len && !(event->mask & IN_ISDIR) &&
+			(!strncmp(event->name, "event", 5) || !strncmp(event->name, "mouse", 5)))
 		{
-			if (event->mask & IN_CREATE)
-			{
-				result = 1;
-				if (event->mask & IN_ISDIR)
-				{
-					printf("The directory %s was created.\n", event->name);
-				}
-				else
-				{
-					printf("The file %s was created.\n", event->name);
-				}
-			}
-			else if (event->mask & IN_DELETE)
-			{
-				result = 1;
-				if (event->mask & IN_ISDIR)
-				{
-					printf("The directory %s was deleted.\n", event->name);
-				}
-				else
-				{
-					printf("The file %s was deleted.\n", event->name);
-				}
-			}
-			/*
-			else if ( event->mask & IN_MODIFY )
-			{
-				result = 1;
-				if ( event->mask & IN_ISDIR )
-				{
-					printf( "The directory %s was modified.\n", event->name );
-				}
-				else
-				{
-					printf( "The file %s was modified.\n", event->name );
-				}
-			}
-			*/
+			result = 1;
+			printf("Input device %s changed.\n", event->name);
 		}
 		i += EVENT_SIZE + event->len;
 	}
-
 	return result;
 }
 
@@ -1591,7 +1560,8 @@ static int grabbed = 1;
 void input_lightgun_save(int idx, int32_t *cal)
 {
 	static char name[128];
-	sprintf(name, "%s_gun_cal_%04x_%04x_v2.cfg", user_io_get_core_name(), input[idx].vid, input[idx].pid);
+	sprintf(name, "%s_gun_cal_%04x_%04x_v%d.cfg", user_io_get_core_name(), input[idx].vid, input[idx].pid,
+		input[idx].quirk == QUIRK_WIIMOTE ? 3 : 2);
 	FileSaveConfig(name, cal, 4 * sizeof(int32_t));
 	// Buttons and IR tracking can use separate input nodes (e.g. Wiimote).
 	// Update every node sharing this calibration file so it takes effect immediately.
@@ -1600,6 +1570,7 @@ void input_lightgun_save(int idx, int32_t *cal)
 		if (input[i].vid == input[idx].vid && input[i].pid == input[idx].pid)
 		{
 			memcpy(input[i].guncal, cal, sizeof(input[i].guncal));
+			if (input[i].quirk == QUIRK_WIIMOTE) wiimote_input_calibration_saved(i);
 		}
 	}
 }
@@ -1607,8 +1578,10 @@ void input_lightgun_save(int idx, int32_t *cal)
 static void input_lightgun_load(int idx)
 {
 	static char name[128];
-	sprintf(name, "%s_gun_cal_%04x_%04x_v2.cfg", user_io_get_core_name(), input[idx].vid, input[idx].pid);
-	FileLoadConfig(name, input[idx].guncal, 4 * sizeof(int32_t));
+	sprintf(name, "%s_gun_cal_%04x_%04x_v%d.cfg", user_io_get_core_name(), input[idx].vid, input[idx].pid,
+		input[idx].quirk == QUIRK_WIIMOTE ? 3 : 2);
+	if (input[idx].quirk == QUIRK_WIIMOTE) wiimote_input_load_calibration(idx, name);
+	else FileLoadConfig(name, input[idx].guncal, 4 * sizeof(int32_t));
 }
 
 int input_has_lightgun()
@@ -4541,8 +4514,10 @@ int process_joycon(int dev, input_event *ev, input_absinfo *absinfo)
 			printf("Close all devices.\n");
 			for (int i = 0; i < NUMDEV; i++) if (pool[i].fd >= 0)
 			{
+				input_hotplug.forget(pool[i].fd);
 				ioctl(pool[i].fd, EVIOCGRAB, 0);
 				close(pool[i].fd);
+				pool[i].fd = -1;
 			}
 			update_num_hw(l, 7);
 			update_num_hw(r, 7);
@@ -5110,11 +5085,17 @@ int input_test(int getchar)
 {
 	PROFILE_FUNCTION();
 	static char cur_leds = 0;
-	static int state = 0;
+	enum { INPUT_INIT, INPUT_SCAN, INPUT_ACTIVE, INPUT_CONFIGURE, INPUT_ACTIVATE };
+	static int state = INPUT_INIT;
 	struct input_absinfo absinfo;
 	struct input_event ev;
 	static uint32_t timeout = 0;
 	static int stick_debug = 0;
+	static uint32_t hotplug_timer = 0;
+	static struct pollfd prepared_pool[NUMDEV];
+	static std::vector<int> prepared_fds;
+	static std::vector<int> failed_fds;
+	static bool prepared_grab = false;
 
 	if (touch_rel && CheckTimer(touch_rel))
 	{
@@ -5123,7 +5104,7 @@ int input_test(int getchar)
 		mouse_btn_req();
 	}
 
-	if (state == 0)
+	if (state == INPUT_INIT)
 	{
 		input_uinp_setup();
 		memset(pool, -1, sizeof(pool));
@@ -5141,14 +5122,47 @@ int input_test(int getchar)
 		pool[NUMDEV + 2].fd = open(LED_MONITOR, O_RDONLY | O_CLOEXEC);
 		pool[NUMDEV + 2].events = POLLPRI;
 
-		state++;
+		state = INPUT_SCAN;
 	}
 
-	if (state == 1)
+	if (state == INPUT_SCAN)
 	{
+		PROFILE_SCOPE("input devices: start scan");
+		// Mapping setup resets effect IDs. Reopen force-feedback descriptors on
+		// the worker so the kernel frees their old effects before we recreate them.
+		std::vector<int> reopen = failed_fds;
+		for (int i = 0; i < NUMDEV; i++)
+			if (pool[i].fd >= 0 && (input[i].has_rumble || input[i].has_ffb || input[i].quirk == QUIRK_WHEEL))
+				reopen.push_back(pool[i].fd);
+		if (!input_hotplug.scan(reopen)) return 0;
+		failed_fds.clear();
+		// Descriptors belong to the worker until scan and activation complete.
+		for (int i = 0; i < NUMDEV; i++) pool[i] = {-1, 0, 0};
+		state = INPUT_CONFIGURE;
+		return 0;
+	}
+
+	if (state == INPUT_ACTIVATE)
+	{
+		if (!input_hotplug.ready()) return 0;
+		bool grab = (grabbed | user_io_osd_is_visible()) != 0;
+		if (grab != prepared_grab)
+		{
+			prepared_grab = grab;
+			input_hotplug.activate(prepared_fds, grab);
+			return 0;
+		}
+		memcpy(pool, prepared_pool, sizeof(prepared_pool));
+		state = INPUT_ACTIVE;
+	}
+
+	if (state == INPUT_CONFIGURE && !input_hotplug.ready()) return 0;
+	if (state == INPUT_CONFIGURE)
+	{
+		PROFILE_SCOPE("input devices: configure");
 		invalidate_map_setting();
 		timeout = 0;
-		printf("Open up to %d input devices.\n", NUMDEV);
+		printf("Configure up to %d input devices.\n", NUMDEV);
 		for (int i = 0; i < NUMDEV; i++)
 		{
 			pool[i].fd = -1;
@@ -5164,30 +5178,27 @@ int input_test(int getchar)
 		}
 
 		memset(input, 0, sizeof(input));
+		wiimote_input_reset();
 
 		clear_mapping_current_input();
 		clear_mapping_osd_hold_capture();
 		clear_mapping_trigger_capture();
 
 		int n = 0;
-		DIR *d = opendir("/dev/input");
-		if (d)
 		{
-			struct dirent *de;
-			while ((de = readdir(d)))
+			for (const auto &device : input_hotplug.devices())
 			{
-				if (!strncmp(de->d_name, "event", 5) || !strncmp(de->d_name, "mouse", 5))
+				if (n < NUMDEV)
 				{
 					memset(&input[n], 0, sizeof(input[n]));
-					sprintf(input[n].devname, "/dev/input/%s", de->d_name);
-					int fd = open(input[n].devname, O_RDWR | O_CLOEXEC);
-					//printf("open(%s): %d\n", input[n].devname, fd);
+					snprintf(input[n].devname, sizeof(input[n].devname), "%s", device.path.c_str());
+					int fd = device.fd;
 
-					if (fd > 0)
+					if (fd >= 0)
 					{
 						pool[n].fd = fd;
 						pool[n].events = POLLIN;
-						input[n].mouse = !strncmp(de->d_name, "mouse", 5);
+						input[n].mouse = !strncmp(strrchr(input[n].devname, '/') + 1, "mouse", 5);
 
 						char uniq[32] = {};
 						if (!input[n].mouse)
@@ -5209,8 +5220,6 @@ int input_test(int getchar)
 						//skip our virtual device
 						if (!strcmp(input[n].name, UINPUT_NAME))
 						{
-							close(pool[n].fd);
-
 							pool[n].fd = -1;
 							continue;
 						}
@@ -5281,7 +5290,6 @@ int input_test(int getchar)
 							if (strcasestr(input[n].name, "Motion"))
 							{
 								// don't use Accelerometer
-								close(pool[n].fd);
 								pool[n].fd = -1;
 								continue;
 							}
@@ -5307,15 +5315,17 @@ int input_test(int getchar)
 						{
 							if (strcasestr(input[n].name, "Accelerometer"))
 							{
-								// don't use Accelerometer
-								close(pool[n].fd);
+								// Keep gravity sensing separate from controller mapping.
+								// The Wiimote module owns and closes this descriptor.
+								wiimote_input_add_accelerometer(pool[n].fd, uniq);
 								pool[n].fd = -1;
 								continue;
 							}
 							else if (strcasestr(input[n].name, "Motion Plus"))
 							{
-								// don't use Accelerometer
-								close(pool[n].fd);
+								// Motion Plus is used automatically when present.
+								// The gyro module owns and closes this descriptor.
+								wiimote_gyro_add(pool[n].fd, uniq);
 								pool[n].fd = -1;
 								continue;
 							}
@@ -5323,10 +5333,11 @@ int input_test(int getchar)
 							{
 								input[n].quirk = QUIRK_WIIMOTE;
 								input[n].guncal[0] = 0;
-								input[n].guncal[1] = 767;
+								input[n].guncal[1] = 65535;
 								input[n].guncal[2] = 1;
-								input[n].guncal[3] = 1023;
+								input[n].guncal[3] = 65535;
 								input_lightgun_load(n);
+								wiimote_input_init(n);
 							}
 						}
 
@@ -5335,7 +5346,6 @@ int input_test(int getchar)
 							if (strstr(input[n].name, " IMU") || strstr(input[n].name, "(IMU)"))
 							{
 								// don't use Accelerometer
-								close(pool[n].fd);
 								pool[n].fd = -1;
 								continue;
 							}
@@ -5551,14 +5561,11 @@ int input_test(int getchar)
 						// use specific keyboard(s) as a joystick
 						for (int i = 0; i < (int)cfg.keyboard_as_joystick[0]; i++) input[n].force_joy = (input[n].vid == (cfg.keyboard_as_joystick[i + 1] >> 16) && input[n].pid == (cfg.keyboard_as_joystick[i + 1] & 0xFFFF));
 
-						ioctl(pool[n].fd, EVIOCGRAB, (grabbed | user_io_osd_is_visible()) ? 1 : 0);
-
 						n++;
 						if (n >= NUMDEV) break;
 					}
 				}
 			}
-			closedir(d);
 
 			mergedevs();
 			for (int i = 0; i < n; i++)
@@ -5586,7 +5593,17 @@ int input_test(int getchar)
 			unflag_players();
 		}
 		cur_leds |= 0x80;
-		state++;
+		prepared_fds.clear();
+		memcpy(prepared_pool, pool, sizeof(prepared_pool));
+		for (int i = 0; i < NUMDEV; i++)
+		{
+			if (pool[i].fd >= 0) prepared_fds.push_back(pool[i].fd);
+			pool[i] = {-1, 0, 0};
+		}
+		prepared_grab = (grabbed | user_io_osd_is_visible()) != 0;
+		input_hotplug.activate(prepared_fds, prepared_grab);
+		state = INPUT_ACTIVATE;
+		return 0;
 	}
 
 	if (cfg.bt_auto_disconnect)
@@ -5617,14 +5634,14 @@ int input_test(int getchar)
 		}
 	}
 
-	if (state == 2)
+	if (state == INPUT_ACTIVE)
 	{
 		int timeout = 0;
 		if (is_menu() && video_fb_state()) timeout = 25;
 
 		while (1)
 		{
-
+			if (!getchar) wiimote_input_poll(input_cb);
 			if (cfg.rumble && !is_menu())
 			{
 				for (int i = 0; i < NUMDEV; i++)
@@ -5642,9 +5659,11 @@ int input_test(int getchar)
 			if (cfg.rumble && !is_menu()) ffb_poll();
 
 
-			int return_value = poll(pool, NUMDEV + 3, timeout);
-			if (!return_value) break;
-
+			int return_value;
+			{
+				PROFILE_SCOPE("input devices: poll");
+				return_value = poll(pool, NUMDEV + 3, timeout);
+			}
 			if (return_value < 0)
 			{
 				printf("ERR: poll\n");
@@ -5653,20 +5672,29 @@ int input_test(int getchar)
 
 			if ((pool[NUMDEV].revents & POLLIN) && check_devs())
 			{
-				invalidate_map_setting();
-				printf("Close all devices.\n");
-				for (int i = 0; i < NUMDEV; i++) if (pool[i].fd >= 0)
-				{
-					ioctl(pool[i].fd, EVIOCGRAB, 0);
-					close(pool[i].fd);
-				}
-				state = 1;
+				// Let all interfaces of a controller arrive before rebuilding maps.
+				hotplug_timer = GetTimer(100);
+			}
+			if (hotplug_timer && CheckTimer(hotplug_timer))
+			{
+				hotplug_timer = 0;
+				state = INPUT_SCAN;
 				return 0;
 			}
+			if (!return_value) break;
 
 			for (int pos = 0; pos < NUMDEV; pos++)
 			{
 				int i = pos;
+				if (pool[i].fd >= 0 && (pool[i].revents & (POLLHUP | POLLERR | POLLNVAL)))
+				{
+					// The worker still owns this fd. Stop polling it while the
+					// notification burst settles, otherwise HUP spins this loop.
+					failed_fds.push_back(pool[i].fd);
+					pool[i] = {-1, 0, 0};
+					if (!hotplug_timer) hotplug_timer = GetTimer(100);
+					continue;
+				}
 
 				if ((pool[i].fd >= 0) && (pool[i].revents & POLLIN))
 				{
@@ -5682,12 +5710,20 @@ int input_test(int getchar)
 									return ev.code;
 								}
 							}
-							else if (ev.type)
+							// EV_SYN is zero. Wiimote IR needs SYN_REPORT to emit a
+							// complete position and SYN_DROPPED to resynchronise.
+							else if (ev.type || wiimote_input_active(i))
 							{
 								int dev = i;
 								if (!JOYCON_COMBINED(i) && input[dev].bind >= 0) dev = input[dev].bind;
 
 								int noabs = 0;
+
+								if (wiimote_input_active(i) && (ev.type == EV_ABS || ev.type == EV_SYN))
+								{
+									wiimote_input_process(i, dev, ev, input_cb);
+									continue;
+								}
 
 								if (input[i].quirk == QUIRK_DS4TOUCH && ev.type == EV_KEY)
 								{
@@ -5780,23 +5816,7 @@ int input_test(int getchar)
 										if (input[i].quirk == QUIRK_WIIMOTE)
 										{
 											input[dev].lightgun = 0;
-											if (absinfo.maximum == 1023 || absinfo.maximum == 767)
-											{
-												if (ev.code == 16)
-												{
-													ev.value = absinfo.maximum - ev.value;
-													ev.code = 0;
-													input[dev].lightgun = 1;
-												}
-												else if (ev.code == 17)
-												{
-													ev.code = 1;
-													input[dev].lightgun = 1;
-												}
-												// other 3 IR tracking aren't used
-												else continue;
-											}
-											else if (absinfo.maximum == 62)
+											if (absinfo.maximum == 62)
 											{
 												//LT/RT analog
 												continue;
@@ -5874,7 +5894,7 @@ int input_test(int getchar)
 								{
 									if (process_joycon(i, &ev, &absinfo))
 									{
-										state = 1;
+										state = INPUT_SCAN;
 										return 0;
 									}
 								}
@@ -6001,25 +6021,6 @@ int input_test(int getchar)
 											if (ev.code == (input[dev].mmap[SYS_BTN_X] & 0xFFFF)) set_rumble(n, (rumble_val & 0xFF00) | ((ev.value) ? 0xFF : 0x00));
 											if (ev.code == (input[dev].mmap[SYS_BTN_Y] & 0xFFFF)) set_rumble(n, (rumble_val & 0xFF) | ((ev.value) ? 0xFF00 : 0x00));
 										}
-									}
-								}
-
-								if (ev.type == EV_ABS && input[i].quirk == QUIRK_WIIMOTE && input[dev].lightgun)
-								{
-									menu_lightgun_cb(i, ev.type, ev.code, ev.value);
-
-									// don't pass IR tracking to OSD
-									if (user_io_osd_is_visible()) continue;
-
-									if (!ev.code)
-									{
-										absinfo.minimum = input[i].guncal[2];
-										absinfo.maximum = input[i].guncal[3];
-									}
-									else
-									{
-										absinfo.minimum = input[i].guncal[0];
-										absinfo.maximum = input[i].guncal[1];
 									}
 								}
 
@@ -6498,7 +6499,9 @@ void input_switch(int grab)
 
 	for (int i = 0; i < NUMDEV; i++)
 	{
-		if (pool[i].fd >= 0) ioctl(pool[i].fd, EVIOCGRAB, (grabbed | user_io_osd_is_visible()) ? 1 : 0);
+		bool grab = (grabbed | user_io_osd_is_visible()) != 0;
+		if (pool[i].fd >= 0 && !ioctl(pool[i].fd, EVIOCGRAB, grab ? 1 : 0))
+			input_hotplug.note_grab(pool[i].fd, grab);
 	}
 }
 
