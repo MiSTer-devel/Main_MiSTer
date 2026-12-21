@@ -1,34 +1,5 @@
-// Skink Max's shared folder: a folder on the MiSTer's card that Skink Max
-// mounts at /media/mister, as ao486 and Minimig share one (x86_share.cpp,
-// minimig_share.cpp), and the same folder: shared_folder in MiSTer.ini, or
-// "shared" in the core's own folder.
-//
-// Skink Max's side is Linux's 9P client, v9fs, with a transport of its own
-// (skinkmax_share in Skink Max's kernel), so this is a 9P2000.L server.
-// Messages go one at a time through a buffer in the guest's RAM, which it
-// keeps out of its caches while it's ours; a few words after the network's
-// rings in its mailbox (skinkmax_enet.cpp) say where it is and when there's
-// something in it. They're 64-bit little-endian words, each side writing
-// only its own:
-//   MAGIC    the guest's: SKM9P002 while it's mounted, 0 otherwise
-//   GEN      the guest's: new at every mount
-//   REQ      the guest's: messages sent; the last is in the buffer
-//   HELLO    ours: the GEN we're serving; 0 once we've let go of the buffer
-//   ANS      ours: messages answered; the answer is over the message
-//   BUFADDR  the guest's: the buffer's physical address
-//   BUFSIZE  the guest's: its size
-//   REQOFF   the guest's: where in the buffer the message starts, 0-7
-//   ANSOFF   ours: where the answer starts, 0-7
-// The guest starts a write where its data falls on a whole word, and we start
-// the answer to a read so that its data does, for the guest's copies to and
-// from its pages, which go a byte at a time between places aligned unlike.
-// The guest waits for its GEN in HELLO before it sends anything, so with a
-// Main that hasn't got this, it finds no shared folder. The card's work is
-// done on a thread of its own, so the main loop never waits for it.
-//
-// Nothing leaves the folder: names are one path element each, symbolic links
-// are never followed, and only plain files and folders are opened. As on a FAT
-// card, everything is root's, and everyone may read and write it.
+// Skink Max shared folder: 9P2000.L server for Linux's v9fs, one message at a time
+// through a buffer in the guest's RAM
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -52,32 +23,31 @@
 #include "../../user_io.h"
 #include "skinkmax_share.h"
 
-#define SH_BASE      0x1FF0D000UL   // in the network's mailbox, after its rings
+#define SH_BASE      0x1FF0D000UL   // after the Ethernet rings
 #define SH_SIZE      0x1000UL
 
-#define SH_MAGIC_OFF   0x00
-#define SH_GEN_OFF     0x08
-#define SH_REQ_OFF     0x10
-#define SH_HELLO_OFF   0x18
-#define SH_ANS_OFF     0x20
-#define SH_BUFADDR_OFF 0x28
-#define SH_BUFSIZE_OFF 0x30
-#define SH_REQOFF_OFF  0x38
-#define SH_ANSOFF_OFF  0x40
+#define SH_MAGIC_OFF   0x00   // guest, 0 when not mounted
+#define SH_GEN_OFF     0x08   // guest, new at every mount
+#define SH_REQ_OFF     0x10   // guest, messages sent
+#define SH_HELLO_OFF   0x18   // ours, GEN being served
+#define SH_ANS_OFF     0x20   // ours, messages answered
+#define SH_BUFADDR_OFF 0x28   // guest
+#define SH_BUFSIZE_OFF 0x30   // guest
+#define SH_REQOFF_OFF  0x38   // guest, message offset 0-7
+#define SH_ANSOFF_OFF  0x40   // ours, reply offset 0-7
 
 #define SH_MAGIC     0x534B4D3950303032ULL   // SKM9P002
 
-// The guest's RAM, as it sees it and where it is in the DDR
 #define GUEST_RAM      0x80000000ULL
 #define GUEST_RAM_SIZE 0x1C800000ULL
 #define GUEST_RAM_DDR  0x23800000UL
 
 #define BUF_MIN  (16 * 1024)
 #define BUF_MAX  (1024 * 1024)
-#define IO_SIZE  (256 * 1024)   // what the card writes best at
+#define IO_SIZE  (256 * 1024)
 #define PAGE     4096
 
-// 9P2000.L's messages; a reply is its message + 1
+// a reply is its message + 1
 enum
 {
 	TLERROR = 6, TSTATFS = 8, TLOPEN = 12, TLCREATE = 14, TSYMLINK = 16, TMKNOD = 18,
@@ -89,19 +59,17 @@ enum
 };
 
 #define HDR       7            // size[4] type[1] tag[2]
-#define IOHDR     (HDR + 4)    // and a count[4], before a read's data
+#define IOHDR     (HDR + 4)    // + count[4]
 #define QTDIR     0x80
 #define QTSYMLINK 0x02
 #define NOFID     0xFFFFFFFFu
 
-// open flags, as 9P2000.L has them (Linux's generic ones)
 #define L_ACCMODE 0003
 #define L_CREAT   0100
 #define L_EXCL    0200
 #define L_TRUNC   01000
 #define L_APPEND  02000
 
-// Tsetattr's valid
 #define SA_SIZE      0x008
 #define SA_ATIME     0x010
 #define SA_MTIME     0x020
@@ -115,13 +83,11 @@ static volatile uint8_t *sh = 0;
 static int serving = 0;
 static uint32_t gen = 0;
 static uint64_t seen = 0;
-static std::string root;      // the folder, as a full path
+static std::string root;
 static int root_fd = -1;
 static uint32_t msize = BUF_MIN;
-static uint32_t io_size = PAGE;   // what we tell the guest to read and write at
+static uint32_t io_size = PAGE;
 
-// The guest's buffer, uncached, and ours to work in: the message and the
-// answer where they are in the guest's
 static volatile uint64_t *gbuf = 0;
 static uint32_t gbuf_size = 0;
 static uint8_t *in_mem = 0;
@@ -138,9 +104,9 @@ struct dir_entry
 
 struct fid_t
 {
-	std::string path;   // in the folder: "" or "a/b"
+	std::string path;
 	int fd;
-	int dir;            // opened as a folder
+	int dir;
 	std::vector<dir_entry> list;
 };
 
@@ -149,7 +115,7 @@ static std::map<uint32_t, fid_t> fids;
 static inline uint64_t rd64(uint32_t off) { return *(volatile uint64_t *)(sh + off); }
 static inline void wr64(uint32_t off, uint64_t v) { *(volatile uint64_t *)(sh + off) = v; }
 
-// The guest's buffer is uncached: only whole aligned words
+// uncached: whole aligned words only
 static void from_guest(void *dst, uint32_t len)
 {
 	uint64_t *d = (uint64_t *)dst;
@@ -162,7 +128,6 @@ static void to_guest(const void *src, uint32_t len)
 	for (uint32_t i = 0; i < (len + 7) / 8; i++) gbuf[i] = s[i];
 }
 
-// A message's fields, read in turn; a short one sets bad
 struct msg_in
 {
 	const uint8_t *p;
@@ -194,7 +159,6 @@ struct msg_in
 	}
 };
 
-// The reply's, after its header; one that doesn't fit sets over
 static uint32_t out_at;
 static int over;
 
@@ -235,16 +199,13 @@ static std::string child(const std::string &path, const std::string &name)
 	return path.empty() ? name : path + "/" + name;
 }
 
-// A name that stays in its folder: one element, not "." or ".."
 static int good_name(const std::string &name)
 {
 	return !name.empty() && name.size() < 256 && name != "." && name != ".." &&
 	       name.find('/') == std::string::npos && name.find('\0') == std::string::npos;
 }
 
-// The folder holding a path's last element, reached an element at a time
-// without following a link, and that element ("." for the folder itself).
-// The caller closes it; -errno
+// opens the parent folder one element at a time, never through a symlink
 static int parent(const std::string &path, std::string &last)
 {
 	if (root_fd < 0) return -ENOENT;
@@ -285,7 +246,6 @@ static int is_dir(const std::string &path, struct stat *st)
 	return !lstat_in(path, st) && S_ISDIR(st->st_mode);
 }
 
-// Open a plain file or folder: never a link, a device or a pipe; -errno
 static int open_plain(const std::string &path, int flags, mode_t mode)
 {
 	std::string last;
@@ -306,7 +266,6 @@ static int open_plain(const std::string &path, int flags, mode_t mode)
 	return fd;
 }
 
-// The folder a fid is at, to make or remove something in by name; -errno
 static int dir_of(const fid_t &f)
 {
 	struct stat st;
@@ -355,8 +314,7 @@ static int do_version(msg_in &m)
 	if (m.bad) return EPROTO;
 
 	drop_all();
-	msize = want < gbuf_size - 8 ? want : gbuf_size - 8;   // wherever it starts, it fits
-	// a read or a write and its header fit in one message
+	msize = want < gbuf_size - 8 ? want : gbuf_size - 8;
 	for (io_size = IO_SIZE; io_size > PAGE && io_size + 64 > msize; io_size /= 2) {}
 	put32(msize);
 	put_str(v == "9P2000.L" ? v : "unknown");
@@ -537,7 +495,6 @@ static int do_clunk(msg_in &m)
 	return 0;
 }
 
-// Remove a name from the folder a path is in
 static int remove_in(const std::string &path, int dir)
 {
 	std::string last;
@@ -568,7 +525,7 @@ static int do_remove(msg_in &m)
 static int do_getattr(msg_in &m)
 {
 	uint32_t fid = m.u32();
-	m.u64();    // what's asked: everything's given
+	m.u64();    // request mask
 	if (m.bad) return EPROTO;
 
 	fid_t *f = find(fid);
@@ -578,7 +535,6 @@ static int do_getattr(msg_in &m)
 	int err = f->fd >= 0 ? (fstat(f->fd, &st) ? errno : 0) : lstat_in(f->path, &st);
 	if (err) return err;
 
-	// root's, and everyone's to read and write
 	uint32_t mode = st.st_mode;
 	if (S_ISDIR(mode)) mode |= 0777;
 	else if (S_ISREG(mode)) mode |= 0666;
@@ -619,7 +575,6 @@ static int do_setattr(msg_in &m)
 	fid_t *f = find(fid);
 	if (!f) return EBADF;
 
-	// The mode and owners are the card's to say: those are let be
 	if (valid & SA_SIZE)
 	{
 		int fd = f->fd >= 0 && !f->dir ? f->fd : open_plain(f->path, O_WRONLY, 0);
@@ -660,7 +615,7 @@ static int do_readdir(msg_in &m)
 	fid_t *f = find(fid);
 	if (!f || f->fd < 0 || !f->dir) return EBADF;
 
-	// The folder as it was at the start, so the offsets stay put
+	// snapshot, so the offsets stay valid
 	if (!off)
 	{
 		f->list.clear();
@@ -782,7 +737,7 @@ static int rename_in(const fid_t &from_dir, const std::string &from, const fid_t
 	close(b_fd);
 	if (err) return err;
 
-	// fids at the old name, or in it, are at the new one now
+	// open fids follow the rename
 	std::string a = child(from_dir.path, from), b = child(to_dir.path, to);
 	for (auto &p : fids)
 	{
@@ -907,7 +862,6 @@ static int do_lock(msg_in &m)
 	if (m.bad) return EPROTO;
 	if (!find(fid)) return EBADF;
 
-	// one machine uses the folder, and its own locks are its kernel's
 	put8(0);    // P9_LOCK_SUCCESS
 	return 0;
 }
@@ -922,7 +876,7 @@ static int do_getlock(msg_in &m)
 	if (m.bad) return EPROTO;
 	if (!find(fid)) return EBADF;
 
-	put8(2);    // F_UNLCK: nobody else holds it
+	put8(2);    // F_UNLCK
 	put64(start);
 	put64(len);
 	put32(proc);
@@ -930,7 +884,6 @@ static int do_getlock(msg_in &m)
 	return 0;
 }
 
-// One message at in_buf, its answer to out_buf; the answer's length
 static uint32_t answer(uint32_t len)
 {
 	msg_in m = { in_buf, len, HDR, 0 };
@@ -964,10 +917,10 @@ static uint32_t answer(uint32_t len)
 	case TLINK:     err = do_link(m); break;
 	case TLOCK:     err = do_lock(m); break;
 	case TGETLOCK:  err = do_getlock(m); break;
-	case TFLUSH:    err = 0; break;   // one at a time: nothing's waiting to be flushed
+	case TFLUSH:    err = 0; break;
 	case TMKNOD:    err = EPERM; break;
 	case TAUTH:     err = EOPNOTSUPP; break;
-	default:        err = EOPNOTSUPP; break;   // extended attributes, and the rest
+	default:        err = EOPNOTSUPP; break;
 	}
 
 	if (!err && over) err = EMSGSIZE;
@@ -1001,7 +954,6 @@ static void find_folder(void)
 	else printf("[skinkmax-share] the shared folder is %s\n", root.c_str());
 }
 
-// The guest's buffer, if it's somewhere we may write
 static int map_guest(void)
 {
 	uint64_t addr = rd64(SH_BUFADDR_OFF);
@@ -1032,8 +984,6 @@ static void unmap_guest(void)
 	gbuf_size = 0;
 }
 
-// A message on the worker's thread: while it's there, nobody else touches
-// the fids or the buffer
 static pthread_t worker;
 static pthread_mutex_t work_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t work_cond = PTHREAD_COND_INITIALIZER;
@@ -1055,13 +1005,13 @@ static void serve(void)
 	else from_guest(in_mem, off + len);
 	in_buf = in_mem + off;
 
-	// a read's data on a whole word
+	// 8-byte align the data of a read
 	uint8_t type = in_buf[4];
 	uint32_t at = (type == TREAD || type == TREADDIR) ? 8 - IOHDR % 8 : 0;
 	out_buf = out_mem + at;
 	uint32_t n = answer(len);
 
-	// the guest that sent it may have gone, and its buffer with it
+	// the guest may have gone meanwhile
 	if (rd64(SH_MAGIC_OFF) != SH_MAGIC || (uint32_t)rd64(SH_GEN_OFF) != gen) return;
 	to_guest(out_mem, at + n);
 	wr64(SH_ANSOFF_OFF, at);
@@ -1120,21 +1070,19 @@ void skinkmax_share_poll(void)
 			unmap_guest();
 			serving = 0;
 		}
-		// the guest's buffer is its own again
 		if (rd64(SH_HELLO_OFF)) wr64(SH_HELLO_OFF, 0);
 		return;
 	}
 
 	uint32_t g = (uint32_t)rd64(SH_GEN_OFF);
-	if (!serving && g == gen) return;   // a buffer we can't use: wait for another mount
+	if (!serving && g == gen) return;
 	if (!serving || g != gen)
 	{
 		drop_all();
 		unmap_guest();
 		serving = 0;
 		gen = g;
-		// A mount an earlier Main served is the last core's: loading the core
-		// started the guest again, and its buffer may be anything now
+		// left over from before the core was reloaded
 		if ((uint32_t)rd64(SH_HELLO_OFF) == g || !map_guest()) return;
 		seen = rd64(SH_REQ_OFF);
 		wr64(SH_ANS_OFF, seen);

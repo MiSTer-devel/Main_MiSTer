@@ -1,11 +1,4 @@
-// Skink Max Ethernet bridge: frames cross a DDR3 mailbox of 64-bit little-endian words.
-//
-// The core has no network chip. Its CPU reaches the mailbox itself, and the
-// guest here is a Linux driver (skinkmax_eth). A start-up goes:
-//   1. the driver clears MAGIC, sets its own words, with a new GEN, and MAGIC last;
-//   2. we set ours, the frame counts at zero, and ANSWER last, with that GEN.
-// Until the driver sees its GEN in ANSWER it leaves the rings alone, so on a
-// Main without this bridge it finds no network and the core's PPP carries on.
+// Skink Max Ethernet bridge, to its Linux driver through a DDR3 mailbox
 
 #include <stdio.h>
 #include <string.h>
@@ -30,29 +23,29 @@ extern int  ethernet_read_iface_mac(const char *iface, uint8_t *out);
 extern void ethernet_offload_off(const char *iface);
 extern void ethernet_offload_on(const char *iface);
 
-#define MB_BASE       0x1FF00000UL   // shared with the other cores' bridges
+#define MB_BASE       0x1FF00000UL
 #define MB_SIZE       0x10000UL
 
-#define MB_MAGIC_OFF  0x0000   // guest, written last; 0 while its interface is down
-#define MB_GEN_OFF    0x0008   // guest, new at every start-up
-#define MB_TXW_OFF    0x0010   // guest: frames posted
-#define MB_TXR_OFF    0x0018   // ours: frames taken
-#define MB_RXW_OFF    0x0020   // ours: frames posted
-#define MB_RXR_OFF    0x0028   // guest: frames taken
-#define MB_MAC_OFF    0x0030   // guest: bit 63 valid, bits 47:40 the first byte
-#define MB_ANSWER_OFF 0x0038   // ours: bits 31:0 = GEN, bit 32 = the cable is in
-#define MB_HOSTMAC_OFF 0x0040  // ours: an address for the guest, as MAC
-#define MB_TX_OFF     0x1000   // a slot: its header, two bytes of nothing, the frame
-#define MB_RX_OFF     0x5000   // (so its IP header is aligned)
+#define MB_MAGIC_OFF  0x0000   // guest, written last
+#define MB_GEN_OFF    0x0008   // guest, new at every start
+#define MB_TXW_OFF    0x0010   // guest
+#define MB_TXR_OFF    0x0018   // ours
+#define MB_RXW_OFF    0x0020   // ours
+#define MB_RXR_OFF    0x0028   // guest
+#define MB_MAC_OFF    0x0030   // guest, bit 63 = valid
+#define MB_ANSWER_OFF 0x0038   // ours, written last: GEN, bit 32 = link
+#define MB_HOSTMAC_OFF 0x0040  // ours, suggested MAC
+#define MB_TX_OFF     0x1000
+#define MB_RX_OFF     0x5000
 #define MB_SLOT       0x800
 #define MB_TX_RING    8
 #define MB_RX_RING    16
 
 #define MB_MAGIC      0x534B4D4554483031ULL   // SKMETH01
 
-// slot headers: bits 10:0 = length, without the FCS; received ones too:
-#define RX_GROUP      (1ULL << 22)   // to a group address, or everyone
-#define RX_HASH_SHIFT 16             // 21:16 = its CRC-32's top bits, for the guest's filter
+// slot header, bits 10:0 = length
+#define RX_GROUP      (1ULL << 22)
+#define RX_HASH_SHIFT 16             // bits 21:16
 
 #define ANSWER_LINK   (1ULL << 32)
 
@@ -67,22 +60,21 @@ extern void ethernet_offload_on(const char *iface);
 
 #define PAD           2
 #define MIN_FRAME     60
-#define MAX_FRAME     1518           // with a VLAN tag
-#define LOOK_MS       1000           // between looks at the setting and the cable
+#define MAX_FRAME     1518           // with VLAN tag
+#define LOOK_MS       1000
 
 static volatile uint8_t *mb = 0;
 static int      running = 0;
-static int      up = 0;              // the guest's interface is
+static int      up = 0;
 static uint32_t gen = 0;
 static uint64_t txr = 0, rxw = 0;
 static uint8_t  guest_mac[6];
-static int      link_mode = MODE_OFF; // the one we have open
+static int      link_mode = MODE_OFF;
 static unsigned long look_timer = 0;
 
 static inline uint64_t rd64(uint32_t off) { return *(volatile uint64_t *)(mb + off); }
 static inline void wr64(uint32_t off, uint64_t v) { *(volatile uint64_t *)(mb + off) = v; }
 
-// The top 6 bits of the address's CRC-32, as a multicast filter wants them
 static uint32_t group_hash(const uint8_t *mac)
 {
 	uint32_t c = 0xFFFFFFFF;
@@ -109,7 +101,6 @@ static int mode_from_status(void)
 	return mode;
 }
 
-// The interface whose cable it is
 static const char *port(int mode)
 {
 	return (mode == MODE_ETH1) ? "eth1" : (mode == MODE_TAP) ? "tap0" : "eth0";
@@ -135,7 +126,7 @@ static void open_link(int mode)
 	const char *iface = port(mode);
 	int promisc = (mode == MODE_ETH0 || mode == MODE_ETH1);
 
-	// GRO and friends would hand the guest frames larger than it takes
+	// GRO would merge frames past the slot size
 	if (mode != MODE_TAP) ethernet_offload_off(iface);
 	if (mode == MODE_MACVLAN)
 	{
@@ -150,7 +141,6 @@ static void open_link(int mode)
 	link_mode = mode;
 	ethernet_set_mac_filter_mcast(guest_mac);
 
-	// what came in before the filter
 	uint8_t scratch[64];
 	while (ethernet_recv_nb(scratch, sizeof(scratch)) > 0) ;
 	printf("[skinkmax-enet] bridge up on %s (mode %d)\n", iface, mode);
@@ -165,8 +155,6 @@ static void look_at_link(void)
 	if (cable && link_mode == MODE_OFF) open_link(mode);
 }
 
-// The guest's address: ours with another prefix, so it stays the same from one
-// boot to the next and is never the MiSTer's own
 static uint64_t host_mac(void)
 {
 	uint8_t hw[6];
@@ -179,7 +167,7 @@ static void guest_up(uint32_t g)
 	uint64_t v = rd64(MB_MAC_OFF);
 	for (int i = 0; i < 6; i++) guest_mac[i] = v >> (40 - 8 * i);
 
-	// Main may have been started again under a guest that's running
+	// Main restarted while the guest kept running
 	int resume = (uint32_t)rd64(MB_ANSWER_OFF) == g;
 	txr = resume ? rd64(MB_TXR_OFF) : 0;
 	rxw = resume ? rd64(MB_RXW_OFF) : 0;
@@ -192,7 +180,6 @@ static void guest_up(uint32_t g)
 	printf("[skinkmax-enet] guest up, generation %08X, MAC %02X:%02X:%02X:%02X:%02X:%02X\n", gen,
 	       guest_mac[0], guest_mac[1], guest_mac[2], guest_mac[3], guest_mac[4], guest_mac[5]);
 
-	// the link next time round: the guest has its answer sooner
 	look_timer = 0;
 }
 
@@ -222,7 +209,7 @@ static void send_frames(void)
 	static uint64_t buf[MB_SLOT / 8];
 
 	uint64_t txw = rd64(MB_TXW_OFF);
-	if (txw - txr > MB_TX_RING) txr = txw;           // out of step: resync
+	if (txw - txr > MB_TX_RING) txr = txw;           // resync
 	__sync_synchronize();
 	while (txr != txw)
 	{
@@ -244,7 +231,6 @@ static void receive_frames(void)
 	static uint64_t buf[MB_SLOT / 8];
 	uint8_t *frame = (uint8_t *)buf + PAD;
 
-	// With the ring full, frames wait in the socket
 	while (rxw - rd64(MB_RXR_OFF) < MB_RX_RING)
 	{
 		int len = ethernet_recv_nb(frame, MAX_FRAME + 1);
