@@ -27,7 +27,8 @@ public:
 	// Call these only while ready(). Force-feedback devices can request a fresh
 	// descriptor so their old kernel effects are freed before reconfiguration.
 	bool scan(const std::vector<int> &reopen = {});
-	void activate(const std::vector<int> &fds, bool grab);
+	// Auxiliary sensors stay open, but are never grabbed as controllers.
+	void activate(const std::vector<int> &fds, bool grab, const std::vector<int> &auxiliary = {});
 	// Account for the existing synchronous grab/close paths (OSD and Joy-Con).
 	void note_grab(int fd, bool grab);
 	void forget(int fd);
@@ -44,6 +45,7 @@ private:
 	std::string directory;
 	std::vector<Device> current;
 	std::vector<int> selected;
+	std::vector<int> auxiliary;
 	std::vector<int> reopen;
 	bool grab = false;
 	bool started = false;

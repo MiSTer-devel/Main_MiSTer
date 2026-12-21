@@ -5094,6 +5094,7 @@ int input_test(int getchar)
 	static uint32_t hotplug_timer = 0;
 	static struct pollfd prepared_pool[NUMDEV];
 	static std::vector<int> prepared_fds;
+	static std::vector<int> auxiliary_fds;
 	static std::vector<int> failed_fds;
 	static bool prepared_grab = false;
 
@@ -5149,7 +5150,7 @@ int input_test(int getchar)
 		if (grab != prepared_grab)
 		{
 			prepared_grab = grab;
-			input_hotplug.activate(prepared_fds, grab);
+			input_hotplug.activate(prepared_fds, grab, auxiliary_fds);
 			return 0;
 		}
 		memcpy(pool, prepared_pool, sizeof(prepared_pool));
@@ -5179,6 +5180,7 @@ int input_test(int getchar)
 
 		memset(input, 0, sizeof(input));
 		wiimote_input_reset();
+		auxiliary_fds.clear();
 
 		clear_mapping_current_input();
 		clear_mapping_osd_hold_capture();
@@ -5316,16 +5318,18 @@ int input_test(int getchar)
 							if (strcasestr(input[n].name, "Accelerometer"))
 							{
 								// Keep gravity sensing separate from controller mapping.
-								// The Wiimote module owns and closes this descriptor.
-								wiimote_input_add_accelerometer(pool[n].fd, uniq);
+								// Retain the worker-owned sensor without polling/grabbing it.
+								if (wiimote_input_add_accelerometer(pool[n].fd, uniq))
+									auxiliary_fds.push_back(pool[n].fd);
 								pool[n].fd = -1;
 								continue;
 							}
 							else if (strcasestr(input[n].name, "Motion Plus"))
 							{
 								// Motion Plus is used automatically when present.
-								// The gyro module owns and closes this descriptor.
-								wiimote_gyro_add(pool[n].fd, uniq);
+								// The module borrows it; rejected sensors close on activation.
+								if (wiimote_gyro_add(pool[n].fd, uniq))
+									auxiliary_fds.push_back(pool[n].fd);
 								pool[n].fd = -1;
 								continue;
 							}
@@ -5601,7 +5605,7 @@ int input_test(int getchar)
 			pool[i] = {-1, 0, 0};
 		}
 		prepared_grab = (grabbed | user_io_osd_is_visible()) != 0;
-		input_hotplug.activate(prepared_fds, prepared_grab);
+		input_hotplug.activate(prepared_fds, prepared_grab, auxiliary_fds);
 		state = INPUT_ACTIVATE;
 		return 0;
 	}

@@ -7,8 +7,9 @@
 using wiimote_input_callback = void (*)(struct input_event *, struct input_absinfo *, int, bool);
 
 void wiimote_input_reset();
-// Takes ownership of fd; sensors are matched to IR nodes by Bluetooth identity.
-void wiimote_input_add_accelerometer(int fd, const char *uniq);
+// Borrows fd from the hotplug worker. True means keep it as an auxiliary sensor;
+// false means it was rejected. This module never closes the descriptor.
+bool wiimote_input_add_accelerometer(int fd, const char *uniq);
 // Read current native acceleration, matched by Bluetooth identity.
 bool wiimote_input_get_acceleration(const char *uniq, int axes[3]);
 bool wiimote_input_active(int idx);

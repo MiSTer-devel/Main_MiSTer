@@ -2,7 +2,6 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <time.h>
-#include <unistd.h>
 
 #include "wiimote_gyro.h"
 #include "wiimote_input.h"
@@ -39,23 +38,20 @@ static int sensor_for_node(int idx)
 
 void wiimote_gyro_reset()
 {
-	for (int i = 0; i < sensor_count; i++) close(sensors[i].fd);
+	// The hotplug worker closes descriptors; reset only the borrowed references.
 	sensor_count = 0;
 }
 
-void wiimote_gyro_add(int fd, const char *uniq)
+bool wiimote_gyro_add(int fd, const char *uniq)
 {
-	if (!cfg.wiimote_gyro || !uniq || !uniq[0] || sensor_count == NUMDEV)
-	{
-		close(fd);
-		return;
-	}
+	if (fd < 0 || !cfg.wiimote_gyro || !uniq || !uniq[0] || sensor_count == NUMDEV) return false;
 	auto &sensor = sensors[sensor_count++];
 	sensor.fd = fd;
 	snprintf(sensor.uniq, sizeof(sensor.uniq), "%s", uniq);
 	sensor.next_sample = 0;
 	sensor.announce = true;
 	sensor.state.reset();
+	return true;
 }
 
 void wiimote_gyro_anchor(int idx, const int points[2][2])

@@ -222,9 +222,10 @@ struct wiimote_gyro_state
 	}
 };
 
-// Runtime glue; descriptor ownership and identity matching stay outside input.cpp.
+// Runtime glue; descriptors are borrowed from the input hotplug worker.
 void wiimote_gyro_reset();
-void wiimote_gyro_add(int fd, const char *uniq);
+// True means keep fd as an auxiliary sensor; false means it was rejected.
+bool wiimote_gyro_add(int fd, const char *uniq);
 void wiimote_gyro_anchor(int idx, const int points[2][2]);
 void wiimote_gyro_lost(int idx);
 void wiimote_gyro_poll(bool paused = false);

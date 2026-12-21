@@ -1,7 +1,6 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
-#include <unistd.h>
 #include <time.h>
 
 #include "wiimote_input.h"
@@ -39,7 +38,7 @@ static int accelerometer_count = 0;
 void wiimote_input_reset()
 {
 	wiimote_gyro_reset();
-	for (int i = 0; i < accelerometer_count; i++) close(wiimote_accelerometer[i].fd);
+	// The hotplug worker owns sensor descriptors; only discard our references.
 	accelerometer_count = 0;
 	for (int i = 0; i < NUMDEV; i++)
 	{
@@ -48,20 +47,17 @@ void wiimote_input_reset()
 	}
 }
 
-void wiimote_input_add_accelerometer(int fd, const char *uniq)
+bool wiimote_input_add_accelerometer(int fd, const char *uniq)
 {
-	if (!uniq || !uniq[0] || accelerometer_count == NUMDEV)
-	{
-		close(fd);
-		return;
-	}
+	if (fd < 0 || !uniq || !uniq[0] || accelerometer_count == NUMDEV) return false;
 	// An open evdev node enables the driver's accelerometer reports. Keep the
-	// descriptor outside the controller poll list and query current axes for
+	// borrowed descriptor outside the controller poll list and query axes for
 	// IR acquisition and gyro calibration, rather than queued motion samples.
 	wiimote_accelerometer[accelerometer_count].fd = fd;
 	snprintf(wiimote_accelerometer[accelerometer_count].uniq,
 		sizeof(wiimote_accelerometer[accelerometer_count].uniq), "%s", uniq);
 	accelerometer_count++;
+	return true;
 }
 
 bool wiimote_input_get_acceleration(const char *uniq, int axes[3])
