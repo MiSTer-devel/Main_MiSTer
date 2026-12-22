@@ -387,7 +387,19 @@ static void get_dmastate()
 	spi_read(buffer, 16, 0);
 	DisableIO();
 
-	if (buffer[10] & 0x01) handle_acsi(buffer);
+	if (buffer[10] & 0x01)
+	{
+		// The 16 bytes are not read at once: the core can raise busy for a new
+		// command while its bytes are still being read, leaving the previous
+		// command's sector address in the buffer. Once busy is set the command
+		// bytes no longer change, so read them again.
+		EnableIO();
+		spi8(ST_GET_DMASTATE);
+		spi_read(buffer, 16, 0);
+		DisableIO();
+
+		handle_acsi(buffer);
+	}
 }
 
 static void fill_tx(uint16_t fill, uint32_t len, int index)
