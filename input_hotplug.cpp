@@ -51,10 +51,11 @@ bool InputHotplug::scan(const std::vector<int> &next_reopen)
 	return true;
 }
 
-void InputHotplug::activate(const std::vector<int> &fds, bool next_grab)
+void InputHotplug::activate(const std::vector<int> &fds, bool next_grab, const std::vector<int> &next_auxiliary)
 {
 	assert(ready());
 	selected = fds;
+	auxiliary = next_auxiliary;
 	grab = next_grab;
 	submit(JOB_ACTIVATE);
 }
@@ -142,15 +143,18 @@ void InputHotplug::apply()
 {
 	for (auto device = current.begin(); device != current.end();)
 	{
-		if (std::find(selected.begin(), selected.end(), device->fd) == selected.end())
+		bool controller = std::find(selected.begin(), selected.end(), device->fd) != selected.end();
+		bool sensor = std::find(auxiliary.begin(), auxiliary.end(), device->fd) != auxiliary.end();
+		if (!controller && !sensor)
 		{
 			close(device->fd);
 			device = current.erase(device);
 		}
 		else
 		{
-			if (device->grabbed != grab && !ioctl(device->fd, EVIOCGRAB, grab ? 1 : 0))
-				device->grabbed = grab;
+			bool next_grab = controller && grab;
+			if (device->grabbed != next_grab && !ioctl(device->fd, EVIOCGRAB, next_grab ? 1 : 0))
+				device->grabbed = next_grab;
 			++device;
 		}
 	}
