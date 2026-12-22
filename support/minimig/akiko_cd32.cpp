@@ -828,6 +828,7 @@ static void akiko_nvram_dump(uint8_t *out_1024)
 }
 
 static uint32_t  nvr_verify_due_at_ms = 0;
+static int       nvr_load_retries = 0;
 static char      nvr_verify_path[1024];
 
 static bool akiko_nvram_load_from_path(const char *path)
@@ -898,6 +899,7 @@ static void akiko_nvram_verify_load_pending(void)
 		akiko_diag("[akiko] NVR loaded %d bytes from %s (verify OK)",
 		           AKIKO_NVRAM_BYTES, nvr_verify_path);
 		cd_save_load_failed = false;
+		nvr_load_retries = 0;
 		return;
 	}
 	int first_bad = -1, mismatches = 0;
@@ -909,6 +911,15 @@ static void akiko_nvram_verify_load_pending(void)
 	}
 	akiko_diag("[akiko] NVR LOAD VERIFY FAILED: %d/%d mismatched (first @ 0x%03x)",
 	           mismatches, AKIKO_NVRAM_BYTES, first_bad);
+	if (nvr_load_retries < 3) {
+		nvr_load_retries++;
+		char again[sizeof(nvr_verify_path)];
+		strncpy(again, nvr_verify_path, sizeof(again) - 1);
+		again[sizeof(again) - 1] = '\0';
+		akiko_diag("[akiko] NVR load retry %d", nvr_load_retries);
+		akiko_nvram_load_from_path(again);
+		return;
+	}
 	int logged = 0;
 	for (int i = 0; i < AKIKO_NVRAM_BYTES && logged < 32; i++) {
 		if (verify[i] != expected[i]) {
@@ -1560,6 +1571,7 @@ void akiko_cd32_poll(void)
 
 	if (cd_save_load_pending && mounted) {
 		cd_save_load_pending = false;
+		nvr_load_retries = 0;
 		if (cd_save_path_active[0]) {
 			struct stat pst;
 			if (stat(cd_save_path_active, &pst) != 0 &&
