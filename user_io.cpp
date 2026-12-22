@@ -2197,6 +2197,7 @@ int user_io_file_mount(const char *name, unsigned char index, char pre, int pre_
 	{
 		FileClose(&sd_image[index]);
 		c64_closeGCR(index);
+		iigs_unmount(index);
 		mac_cdrom_unmount(index);
 		sun_unmount(index);
 		firebeat_unmount(index);
