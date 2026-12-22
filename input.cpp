@@ -5355,6 +5355,17 @@ int input_test(int getchar)
 							}
 						}
 
+						// Drop all accelerometer/gyroscope devices by checking for the kernel flag, e.g. hid-steam
+						if (!input[n].mouse)
+						{
+							unsigned char props[INPUT_PROP_CNT / 8 + 1] = {};
+							if (ioctl(pool[n].fd, EVIOCGPROP(sizeof(props)), props) >= 0 && test_bit(INPUT_PROP_ACCELEROMETER, props))
+							{
+								pool[n].fd = -1;
+								continue;
+							}
+						}
+
 						if (input[n].vid == 0x057e && input[n].pid == 0x2006)
 						{
 							input[n].misc_flags = 1 << 30;
