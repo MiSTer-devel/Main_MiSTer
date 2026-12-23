@@ -755,7 +755,7 @@ static void parse_config()
 				substrcpy(ext, p, 1);
 				while (strlen(ext) % 3) strcat(ext, " ");
 
-				if (FileLoadConfig(str, str, sizeof(str)) && str[0])
+				if ((FileLoadConfig(str, str, sizeof(str)) && str[0]) || (is_mac_scsi_family() && mac_default_image(p[2] - '0', ext, str, sizeof(str))))
 				{
 					int idx = p[2] - '0';
 					StoreIdx_S(idx, str);

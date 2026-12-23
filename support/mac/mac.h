@@ -28,6 +28,8 @@ int mac_cd_toolbox_slot();
 // *writable and sets f->size to the virtual disc size.
 int mac_mount_hook(int index, const char *name, fileTYPE *f, int *writable);
 
+int mac_default_image(int slot, const char *ext, char *out, size_t len);
+
 // Once per user_io_poll: announce the Toolbox slots to the core and run the
 // deferred CD work (SET NEXT CD remount, boot repulse). No-op for other cores.
 void mac_poll();

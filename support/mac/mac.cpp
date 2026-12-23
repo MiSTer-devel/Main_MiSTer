@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
+#include <dirent.h>
+#include <stdlib.h>
 
 #include "../../user_io.h"
 #include "../../spi.h"
@@ -96,6 +98,81 @@ int mac_mount_hook(int index, const char *name, fileTYPE *f, int *writable)
 		return 0;
 	}
 	else if (is_bebox()) *writable = 0;
+	return 1;
+}
+
+static int ext_has_nvr(const char *ext)
+{
+	for (size_t i = 0; i + 3 <= strlen(ext); i += 3)
+		if (!strncasecmp(ext + i, "NVR", 3)) return 1;
+	return 0;
+}
+
+static int find_nvr(const char *dir, const char *name, char *out, size_t len)
+{
+	char want[300];
+	snprintf(want, sizeof(want), "%s.nvr", name);
+
+	DIR *d = opendir(getFullPath(dir));
+	if (!d) return 0;
+
+	int found = 0;
+	struct dirent *de;
+	while ((de = readdir(d)))
+	{
+		if (de->d_type != DT_REG && de->d_type != DT_UNKNOWN) continue;
+		if (strcasecmp(de->d_name, want)) continue;
+		snprintf(out, len, "%s/%s", dir, de->d_name);
+		found = 1;
+		break;
+	}
+	closedir(d);
+	return found;
+}
+
+int mac_default_image(int slot, const char *ext, char *out, size_t len)
+{
+	if (!ext_has_nvr(ext)) return 0;
+
+	const char *name = user_io_get_core_name();
+	const char *orig = user_io_get_core_name(1);
+
+	char save[1024];
+	snprintf(save, sizeof(save), "%s/%s/%s.nvr", SAVE_DIR, CoreName2, name);
+	if (!FileExists(save))
+	{
+		char dir[1024], ref[1024];
+		snprintf(dir, sizeof(dir), "%s", HomeDir());
+		int found = find_nvr(dir, name, ref, sizeof(ref));
+		if (!found && strcasecmp(name, orig))
+		{
+			snprintf(dir, sizeof(dir), "%s", HomeDir(orig));
+			found = find_nvr(dir, orig, ref, sizeof(ref));
+		}
+		if (!found) return 0;
+
+		int sz = FileLoad(ref, 0, 0);
+		if (sz <= 0 || sz > 64 * 1024)
+		{
+			printf("Mac: slot %d: %s has a bad size (%d), not used\n", slot, ref, sz);
+			return 0;
+		}
+
+		uint8_t *buf = (uint8_t *)malloc(sz);
+		if (!buf) return 0;
+		int ok = FileLoad(ref, buf, sz) == sz;
+		if (ok)
+		{
+			create_path(SAVE_DIR, CoreName2);
+			ok = FileSave(save, buf, sz);
+		}
+		free(buf);
+		if (!ok) return 0;
+		printf("Mac: slot %d: new PRAM %s from the reference %s\n", slot, save, ref);
+	}
+
+	snprintf(out, len, "%s", save);
+	printf("Mac: slot %d has no saved image, mounting %s\n", slot, out);
 	return 1;
 }
 
