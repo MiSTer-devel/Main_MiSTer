@@ -200,6 +200,23 @@ static bool cd_save_dirty_observed   = false;
 
 static bool cd_save_load_failed      = false;
 
+static char     nvr_notice[64]  = {0};
+static int      nvr_notice_ms   = 0;
+
+static void akiko_nvram_notice(const char *msg, int ms)
+{
+	snprintf(nvr_notice, sizeof(nvr_notice), "%s", msg);
+	nvr_notice_ms = ms;
+}
+
+static void akiko_nvram_notice_poll(void)
+{
+	if (!nvr_notice[0] || menu_present()) return;
+	akiko_diag("[akiko] NVR notice: %s", nvr_notice);
+	Info(nvr_notice, nvr_notice_ms);
+	nvr_notice[0] = 0;
+}
+
 static uint64_t fnv1a_64(const char *s)
 {
 	uint64_t h = 0xcbf29ce484222325ULL;
@@ -828,6 +845,7 @@ static void akiko_nvram_dump(uint8_t *out_1024)
 }
 
 static uint32_t  nvr_verify_due_at_ms = 0;
+static int       nvr_load_retries = 0;
 static char      nvr_verify_path[1024];
 
 static bool akiko_nvram_load_from_path(const char *path)
@@ -849,6 +867,7 @@ static bool akiko_nvram_load_from_path(const char *path)
 	if (!f) {
 		akiko_diag("[akiko] NVR load FAIL: fopen(%s) errno=%d", path, errno);
 		cd_save_load_failed = true;
+		akiko_nvram_notice("NVRAM load failed\nSaving is disabled", 5000);
 		return false;
 	}
 	size_t got = fread(nvr, 1, sizeof(nvr), f);
@@ -857,6 +876,7 @@ static bool akiko_nvram_load_from_path(const char *path)
 		akiko_diag("[akiko] NVR load FAIL: read %u of %d bytes from %s",
 		           (unsigned)got, AKIKO_NVRAM_BYTES, path);
 		cd_save_load_failed = true;
+		akiko_nvram_notice("NVRAM load failed\nSaving is disabled", 5000);
 		return false;
 	}
 
@@ -885,6 +905,7 @@ static void akiko_nvram_verify_load_pending(void)
 		akiko_diag("[akiko] NVR verify: fopen(%s) failed errno=%d",
 		           nvr_verify_path, errno);
 		cd_save_load_failed = true;
+		akiko_nvram_notice("NVRAM load failed\nSaving is disabled", 5000);
 		return;
 	}
 	size_t got = fread(expected, 1, AKIKO_NVRAM_BYTES, f);
@@ -892,12 +913,14 @@ static void akiko_nvram_verify_load_pending(void)
 	if (got != AKIKO_NVRAM_BYTES) {
 		akiko_diag("[akiko] NVR verify: short read %zu/%d", got, AKIKO_NVRAM_BYTES);
 		cd_save_load_failed = true;
+		akiko_nvram_notice("NVRAM load failed\nSaving is disabled", 5000);
 		return;
 	}
 	if (memcmp(expected, verify, AKIKO_NVRAM_BYTES) == 0) {
 		akiko_diag("[akiko] NVR loaded %d bytes from %s (verify OK)",
 		           AKIKO_NVRAM_BYTES, nvr_verify_path);
 		cd_save_load_failed = false;
+		nvr_load_retries = 0;
 		return;
 	}
 	int first_bad = -1, mismatches = 0;
@@ -909,6 +932,15 @@ static void akiko_nvram_verify_load_pending(void)
 	}
 	akiko_diag("[akiko] NVR LOAD VERIFY FAILED: %d/%d mismatched (first @ 0x%03x)",
 	           mismatches, AKIKO_NVRAM_BYTES, first_bad);
+	if (nvr_load_retries < 3) {
+		nvr_load_retries++;
+		char again[sizeof(nvr_verify_path)];
+		strncpy(again, nvr_verify_path, sizeof(again) - 1);
+		again[sizeof(again) - 1] = '\0';
+		akiko_diag("[akiko] NVR load retry %d", nvr_load_retries);
+		akiko_nvram_load_from_path(again);
+		return;
+	}
 	int logged = 0;
 	for (int i = 0; i < AKIKO_NVRAM_BYTES && logged < 32; i++) {
 		if (verify[i] != expected[i]) {
@@ -918,6 +950,7 @@ static void akiko_nvram_verify_load_pending(void)
 		}
 	}
 	cd_save_load_failed = true;
+	akiko_nvram_notice("NVRAM load failed\nSaving is disabled", 5000);
 }
 
 static bool akiko_nvram_save_to_path(const char *path)
@@ -948,6 +981,7 @@ static bool akiko_nvram_save_to_path(const char *path)
 					           "(0 entry bytes) — destructive cascade detected, "
 					           "refusing.",
 					           path, disk_entry_nz);
+					akiko_nvram_notice("NVRAM not saved\nIt would erase the saved game", 5000);
 					return false;
 				}
 			}
@@ -964,6 +998,7 @@ static bool akiko_nvram_save_to_path(const char *path)
 	FILE *f = fopen(tmp_path, "wb");
 	if (!f) {
 		akiko_diag("[akiko] NVR fopen(%s) failed: errno=%d", tmp_path, errno);
+		akiko_nvram_notice("NVRAM save failed\nCheck the SD card", 5000);
 		return false;
 	}
 	size_t wrote = fwrite(buf, 1, AKIKO_NVRAM_BYTES, f);
@@ -974,6 +1009,7 @@ static bool akiko_nvram_save_to_path(const char *path)
 		akiko_diag("[akiko] NVR write incomplete: wrote=%zu flush=%d fsync=%d close=%d",
 		           wrote, flush, fsy, cls);
 		unlink(tmp_path);
+		akiko_nvram_notice("NVRAM save failed\nCheck the SD card", 5000);
 		return false;
 	}
 
@@ -981,10 +1017,12 @@ static bool akiko_nvram_save_to_path(const char *path)
 		akiko_diag("[akiko] NVR rename(%s -> %s) failed: errno=%d",
 		           tmp_path, path, errno);
 		unlink(tmp_path);
+		akiko_nvram_notice("NVRAM save failed\nCheck the SD card", 5000);
 		return false;
 	}
 
 	akiko_diag("[akiko] NVR saved %d bytes to %s", AKIKO_NVRAM_BYTES, path);
+	akiko_nvram_notice("NVRAM saved", 1500);
 	return true;
 }
 
@@ -998,6 +1036,7 @@ static bool akiko_nvram_save_to_disk(void)
 			           cd_save_path_active);
 			warned_once = true;
 		}
+		akiko_nvram_notice("NVRAM not saved\nLoading the save file failed", 5000);
 		return false;
 	}
 	const char *target = (cd_save_path_active[0])
@@ -1560,6 +1599,7 @@ void akiko_cd32_poll(void)
 
 	if (cd_save_load_pending && mounted) {
 		cd_save_load_pending = false;
+		nvr_load_retries = 0;
 		if (cd_save_path_active[0]) {
 			struct stat pst;
 			if (stat(cd_save_path_active, &pst) != 0 &&
@@ -1575,6 +1615,7 @@ void akiko_cd32_poll(void)
 	}
 
 	akiko_nvram_verify_load_pending();
+	akiko_nvram_notice_poll();
 
 #if AKIKO_CD32_DEBUG
 	static int unmounted_dump_throttle = 0;
