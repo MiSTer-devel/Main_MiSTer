@@ -159,14 +159,23 @@ void OsdSetTitle(const char *s, int a)
 	int zeros = 0;
 	uint i = 0, j = 0;
 	uint outp = 0;
+	uint height = OSDHEIGHT;
+	if (height > sizeof(titlebuffer)) height = sizeof(titlebuffer);
+	if (height < 8)
+	{
+		memset(titlebuffer, 0, sizeof(titlebuffer));
+		return;
+	}
+
 	while (1)
 	{
 		int c = s[i++];
-		if (c && (outp<OSDHEIGHT-8))
+		if (c && (outp < height - 8))
 		{
 			unsigned char *p = &charfont[c][0];
 			for (j = 0; j<8; ++j)
 			{
+				if (outp >= height) break;
 				unsigned char nc = *p++;
 				if (nc)
 				{
@@ -178,24 +187,20 @@ void OsdSetTitle(const char *s, int a)
 					titlebuffer[outp++] = 0;
 					zeros++;
 				}
-				if (outp>sizeof(titlebuffer)) break;
 			}
 		}
 		else break;
 	}
-	for (i = outp; i<OSDHEIGHT; i++)
-	{
-		titlebuffer[i] = 0;
-	}
+	memset(titlebuffer + outp, 0, height - outp);
 
 	// Now centre it:
-	uint c = (OSDHEIGHT - 1 - outp) / 2;
+	uint c = (height - 1 - outp) / 2;
 	memmove(titlebuffer + c, titlebuffer, outp);
 
-	for (i = 0; i<c; ++i) titlebuffer[i] = 0;
+	memset(titlebuffer, 0, c);
 
 	// Finally rotate it.
-	for (i = 0; i<OSDHEIGHT; i += 8)
+	for (i = 0; i<height; i += 8)
 	{
 		unsigned char tmp[8];
 		rotatechar(&titlebuffer[i], tmp);
