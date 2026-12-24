@@ -13,6 +13,7 @@
 #include "hardware.h"
 #include "osd.h"
 #include "user_io.h"
+#include "support/msx/msx_smx.h"
 #include "debug.h"
 #include "spi.h"
 #include "cfg.h"
@@ -1298,7 +1299,8 @@ void user_io_init(const char *path, const char *xml)
 	// path below restarts them if the card is enabled.
 	a2065_stop();
 
-	// Same for the NeXT ethernet bridge.
+	// Stop the other shared-memory network bridges before starting a new core.
+	msx_smx_stop();
 	next_enet_stop();
 	sun_enet_stop();
 	b3_eth_stop();
