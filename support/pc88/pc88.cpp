@@ -130,9 +130,8 @@ const char *pc88_disk_name(int image)
 
 // Image 0 (MGL and other mounts without a choice) mounts the whole file as before.
 // Returns 0 when the chosen disk is no longer in the file, so nothing is mounted.
-int pc88_mount(int index, fileTYPE *f, const char *name, int image, int *writable)
+static int mount_disk(int index, fileTYPE *f, const char *name, int image, int *writable)
 {
-	if (index < 0 || index > 1) return 1;
 	grow_to[index] = 0;
 
 	d88_slot *s = &slots[index];
@@ -174,6 +173,40 @@ int pc88_mount(int index, fileTYPE *f, const char *name, int image, int *writabl
 	if (s->image && !*writable) s->ro = 1;
 	s->rw = *writable;
 	return 1;
+}
+
+static int mounted[2];
+static char ss_key[1024];
+static int ss_set;
+
+// Savestates are named after the disk in FDD0, or in FDD1 while FDD0 is empty.
+// Ejecting keeps the name, and so do other disks of the same file.
+static void set_ss_name(const char *path)
+{
+	char key[1024];
+	const char *p = strrchr(path, '/');
+	snprintf(key, sizeof(key) - 1, "%s", p ? p + 1 : path);
+
+	char *e = strrchr(key, '.');
+	if (e) *e = 0;
+	if (ss_set && !strcmp(key, ss_key)) return;
+
+	strcpy(ss_key, key);
+	ss_set = 1;
+	strcat(key, ".");
+	process_ss(key);
+}
+
+int pc88_mount(int index, fileTYPE *f, const char *name, int image, int *writable)
+{
+	if (index < 0 || index > 1) return 1;
+
+	int ret = mount_disk(index, f, name, image, writable);
+	if (!is_pc88()) return ret;
+
+	mounted[index] = f && ret && pc88_size(index, f->size);
+	if (mounted[index] && (!index || !mounted[0])) set_ss_name(name);
+	return ret;
 }
 
 // The mounted disk goes first so that it stays visible when the line is cut.
