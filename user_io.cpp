@@ -2273,7 +2273,11 @@ int user_io_file_mount(const char *name, unsigned char index, char pre, int pre_
 	DisableIO();
 
 	// notify core of possible sd image change
-	spi_uio_cmd8(UIO_SET_SDSTAT, (1 << index) | (writable ? 0 : 0x80));
+	// Slots 8 and up need the high byte: cut to 8 bits, the notice is 0, which
+	// hps_io takes as a mount of slot 0. Bit 7 stays the read-only flag.
+	const uint16_t sdstat = (1 << index) | (writable ? 0 : 0x80);
+	if (index < 8) spi_uio_cmd8(UIO_SET_SDSTAT, sdstat);
+	else spi_uio_cmd16(UIO_SET_SDSTAT, sdstat);
 	return ret ? 1 : 0;
 }
 
