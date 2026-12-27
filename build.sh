@@ -18,12 +18,12 @@ set +e
 echo y|plink root@$HOST -pw 1 'killall MiSTer'
 
 set -e
-ftp -n <<EOF
+ftp -p -n <<EOF
 open $HOST
 user root 1
-passive
 binary
 put $BUILDDIR/MiSTer /media/fat/MiSTer
+bye
 EOF
 
 plink root@$HOST -pw 1 -batch 'sync;PATH=/media/fat:$PATH;MiSTer >/dev/ttyS0 2>/dev/ttyS0 </dev/null &'

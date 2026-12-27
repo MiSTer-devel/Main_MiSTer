@@ -1,5 +1,6 @@
 # makefile to fail if any command in pipe is failed.
 SHELL = /bin/bash -o pipefail
+export LC_ALL := C
 
 MAKEFLAGS += "-j $(shell nproc)"
 
