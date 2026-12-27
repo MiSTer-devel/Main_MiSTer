@@ -205,6 +205,7 @@ bool SCPFile::fluxRead(uint16_t* outputBuffer, uint32_t numWords) {
 			else return true;
 			m_lastTime = 0;// m_fluxDelayStillWaiting;
             m_fluxDelayStillWaiting = 0;
+			if (bytesLeft < 1) return true;
 		}
 		
 		// Buffer some data from disk?
