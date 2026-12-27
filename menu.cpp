@@ -69,6 +69,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include "str_util.h"
 #include "autofire.h"
 #include "joymap_pad.h"
+#include "scheduler.h"
 
 static void progress_boxes(char *out, int boxes, int value, int max);
 
@@ -1279,6 +1280,21 @@ static void joymap_system_return(int system_sub, int core_sub)
 {
 	menustate = is_menu() ? MENU_SYSTEM1 : MENU_COMMON1;
 	menusub = is_menu() ? system_sub : core_sub;
+}
+
+// Leaves a message on the screen for a while. The core is still served meanwhile: a plain
+// sleep() here would also stop the disks, and a PC gives up on a disk that does not answer.
+static void menu_wait(unsigned long ms)
+{
+	unsigned long timer = GetTimer(ms);
+	while (!CheckTimer(timer))
+	{
+#ifdef USE_SCHEDULER
+		scheduler_yield();
+#else
+		usleep(1000);
+#endif
+	}
 }
 
 void HandleUI(void)
@@ -5282,7 +5298,7 @@ void HandleUI(void)
 					finish_map_setting(map_clear);
 					menustate = MENU_COMMON1;
 					menusub = 3;
-					sleep(1);
+					menu_wait(1000);
 				} else if (get_map_advance()) {
 					menustate = MENU_ADVANCED_MAP_LIST1;
 					menusub = 0;
@@ -6351,13 +6367,13 @@ void HandleUI(void)
 				OsdWrite(i++, " You have to reload the core");
 				OsdWrite(i++, "    to use default value.");
 				OsdUpdate();
-				sleep(2);
+				menu_wait(2000);
 			}
 			else
 			{
 				OsdWrite(OsdGetSize() / 2, "    Unmounting the image", 0, 0);
 				OsdUpdate();
-				sleep(1);
+				menu_wait(1000);
 			}
 			input_poll(0);
 			menu_key_set(0);
@@ -6699,7 +6715,7 @@ void HandleUI(void)
 			for (int i = 0; i < OsdGetSize(); i++) OsdWrite(i, "", 0, 0);
 			OsdWrite(OsdGetSize() / 2, "    Clearing the recents", 0, 0);
 			OsdUpdate();
-			sleep(1);
+			menu_wait(1000);
 			recent_clear((fs_Options & SCANO_CORES) ? -1 : (fs_Options & SCANO_UMOUNT) ? ioctl_index + 500 : ioctl_index);
 			menustate = fs_MenuCancel;
 			menusub = menusub_last;
