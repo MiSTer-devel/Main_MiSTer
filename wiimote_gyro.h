@@ -16,6 +16,8 @@ struct wiimote_gyro_state
 	bool window_has_acceleration;
 	unsigned samples;
 	bool ready, anchored, dirty, visible;
+	// Direction relative to the existing native-axis mapping; normal is +1.
+	int axis_direction;
 	int reference[2][2], quiet_reference[2][2];
 	double q[4];
 
@@ -25,6 +27,7 @@ struct wiimote_gyro_state
 		samples = 0;
 		window_has_acceleration = false;
 		ready = anchored = dirty = visible = false;
+		axis_direction = 1;
 		for (int i = 0; i < 3; i++) bias[i] = sum[i] = low[i] = high[i] = 0;
 		q[0] = 1;
 		q[1] = q[2] = q[3] = 0;
@@ -176,9 +179,9 @@ struct wiimote_gyro_state
 		const double radians = 0.017453292519943295 / units_per_degree;
 		// Native axes: RX=yaw, RY=roll, RZ=pitch. Native yaw has the opposite
 		// sign to camera rotation; negate it so horizontal aim agrees with IR.
-		double wx = (rates[2] - bias[2]) * radians;
-		double wy = (bias[0] - rates[0]) * radians;
-		double wz = (rates[1] - bias[1]) * radians;
+		double wx = (rates[2] - bias[2]) * radians * axis_direction;
+		double wy = (bias[0] - rates[0]) * radians * axis_direction;
+		double wz = (rates[1] - bias[1]) * radians * axis_direction;
 		double speed = sqrt(wx * wx + wy * wy + wz * wz);
 		if (speed < 0.001) return;
 		double s = sin(speed * dt / 2) / speed;

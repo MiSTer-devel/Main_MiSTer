@@ -51,6 +51,11 @@ bool wiimote_gyro_add(int fd, const char *uniq)
 	sensor.next_sample = 0;
 	sensor.announce = true;
 	sensor.state.reset();
+	// Experimental, based on the measured 0330 remote reversing all three
+	// axes. This is a test-build assumption, not a universal model profile.
+	struct input_id id = {};
+	if (!ioctl(fd, EVIOCGID, &id) && id.vendor == 0x057e && id.product == 0x0330)
+		sensor.state.axis_direction = -1;
 	return true;
 }
 
