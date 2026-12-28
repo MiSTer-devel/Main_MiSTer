@@ -8,6 +8,7 @@
 #include "pentium.h"
 #include "pentium_enet.h"
 #include "pentium_cdrom.h"
+#include "../x86/x86_share.h"
 
 char is_pentium_pc(void)
 {
@@ -25,9 +26,16 @@ char is_pentium_pc(void)
 	return type == 1;
 }
 
+void pentium_reset(void)
+{
+	if (!is_pentium_pc()) return;
+	x86_share_reset();
+}
+
 void pentium_poll(void)
 {
 	if (!is_pentium_pc()) return;
+	x86_share_poll();
 	pentium_enet_poll();
 }
 

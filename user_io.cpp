@@ -1528,7 +1528,11 @@ void user_io_init(const char *path, const char *xml)
 					skinkmax_enet_start();
 					skinkmax_share_start();
 				}
-				if (is_pentium_pc()) pentium_enet_start();
+				if (is_pentium_pc())
+				{
+					pentium_enet_start();
+					pentium_reset();
+				}
 
 				if (xml && isXmlName(xml) == 1)
 				{
@@ -3129,6 +3133,7 @@ void user_io_send_buttons(char force)
 			if (is_pce()) pcecd_reset();
 			if (is_saturn()) saturn_reset();
 			if (is_x86() || is_pcxt() || is_pcat286()) x86_init();
+			if (is_pentium_pc()) pentium_reset();
 			if (is_st()) tos_reset(0);
 			if (is_3do()) p3do_reset();
 			ResetUART();

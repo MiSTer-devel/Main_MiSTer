@@ -2092,4 +2092,5 @@ void x86_share_reset()
 	view_dir.clear();
 	next_fp = 1;
 	next_key = 1;
+	baselen = 0;
 }
