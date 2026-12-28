@@ -209,9 +209,9 @@ bool IPFFile::selectTrack(uint32_t track) {
 
 	if (decodeTrack(track)) {
 		// Skip to a position within the data to simulate the fact that the disk is still spinning		
-		uint64_t newSamplePos = lastBufferLength ? (lastBufferPos * (m_trackBufferLength/8)) / (lastBufferLength/8) : 0;
+		uint64_t newSamplePos = lastBufferLength ? ((lastBufferPos/8) * (m_trackBufferLength/8)) / (lastBufferLength/8) : 0;
 		if (newSamplePos >= (m_trackBufferLength/8) - 1) newSamplePos = 0;
-		m_bufferPos = newSamplePos;
+		m_bufferPos = newSamplePos * 8;
 		m_currentTrack = track;
 		return true;
 	}
@@ -243,7 +243,6 @@ bool IPFFile::decodeTrack(uint32_t track) {
 	m_trackBufferLength = trackInfo.tracklen;
 	m_densityBufferLength = trackInfo.timelen;
 	m_trackType = trackInfo.type;
-	m_overlapBit = (trackInfo.overlap >= 0) ? (uint32_t)trackInfo.overlap : 0;
 
 	// Check for flakey/weak-bit tracks (intentional revolution-to-revolution variation)
 	m_isFlakey = (trackInfo.type & CTIT_FLAG_FLAKEY) != 0;
@@ -351,7 +350,7 @@ bool IPFFile::fluxRead(uint16_t* outputBuffer, uint32_t numWords) {
 	
 	while (numWords) {
 		// index
-		if ((m_bufferPos == m_overlapBit) && (!m_indexSaved)) {
+		if ((m_bufferPos < 8) && (!m_indexSaved)) {
 			*outputBuffer = 0;
 			outputBuffer++;
 			numWords--;
@@ -360,17 +359,26 @@ bool IPFFile::fluxRead(uint16_t* outputBuffer, uint32_t numWords) {
 
 		if (numWords < 1) return true;
 
-		UDWORD density = ((m_densityBuffer) && (m_densityBufferLength) && (m_bufferPos < m_densityBufferLength)) ? m_densityBuffer[m_bufferPos] : 1000ULL;
-		
-		*outputBuffer = densityToTicks(density)  | (m_trackBuffer[m_bufferPos] << 8);
-		outputBuffer++;
-		m_bufferPos++;
-		if (m_bufferPos >= m_trackBufferLength  / 8) {
+		const uint32_t bytePos = m_bufferPos / 8;
+		const uint32_t shift = m_bufferPos % 8;
+		UDWORD density = ((m_densityBuffer) && (m_densityBufferLength) && (bytePos < m_densityBufferLength)) ? m_densityBuffer[bytePos] : 1000ULL;
+		const uint16_t ticks = densityToTicks(density);
+
+		uint8_t data = m_trackBuffer[bytePos] << shift;
+		if ((bytePos + 1) * 8 < m_trackBufferLength) data |= m_trackBuffer[bytePos + 1] >> (8 - shift);
+
+		m_bufferPos += 8;
+		if (m_bufferPos >= m_trackBufferLength) {
+			const uint32_t extraBits = m_bufferPos - m_trackBufferLength;
 			if (m_isFlakey)
 				m_currentRevolution = m_nextRevolution;
 			if (!decodeTrack(m_previousTrack >= 0 ? m_previousTrack : m_currentTrack)) return false;
-			m_bufferPos = 0;
+			data = (data & (0xFF << extraBits)) | (m_trackBuffer[0] >> (8 - extraBits));
+			m_bufferPos = extraBits;
 		}
+
+		*outputBuffer = ticks | (data << 8);
+		outputBuffer++;
 		numWords--;
 	}
 

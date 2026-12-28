@@ -30,7 +30,6 @@ private:
 	uint64_t m_densityCompensation;
 	int32_t m_previousTrack;
 	int64_t m_fluxTime;
-	uint32_t m_overlapBit;	
 	bool m_indexSaved = false;
 	bool m_isFlakey;	
 	int m_currentRevolution;
