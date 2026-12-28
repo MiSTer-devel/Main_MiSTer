@@ -209,6 +209,7 @@ void user_io_name_override(const char* name, int samedir);
 char has_menu();
 
 const char *get_image_name(int i);
+int image_slot(const char *p);
 fileTYPE *get_image(int i);
 
 int user_io_get_kbdemu();

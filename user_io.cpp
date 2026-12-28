@@ -104,6 +104,13 @@ void user_io_store_filename(const char *filename)
 	if (dot) *dot = 0;
 }
 
+// Slot number in an S entry: 0-15, or 0 if there is none
+int image_slot(const char *p)
+{
+	if (p[0] == '1' && p[1] >= '0' && p[1] <= '5') return 10 + p[1] - '0';
+	return (p[0] >= '0' && p[0] <= '9') ? p[0] - '0' : 0;
+}
+
 const char *get_image_name(int i)
 {
 	if (!sd_image[i].size)  return NULL;
@@ -750,14 +757,14 @@ static void parse_config()
 
 			if (p[0] == 'S' && p[1] == 'C')
 			{
-				sprintf(str, "%s.s%c", user_io_get_core_name(), p[2]);
+				int idx = image_slot(p + 2);
+				sprintf(str, "%s.s%d", user_io_get_core_name(), idx);
 
 				substrcpy(ext, p, 1);
 				while (strlen(ext) % 3) strcat(ext, " ");
 
-				if ((FileLoadConfig(str, str, sizeof(str)) && str[0]) || (is_mac_scsi_family() && mac_default_image(p[2] - '0', ext, str, sizeof(str))))
+				if ((FileLoadConfig(str, str, sizeof(str)) && str[0]) || (is_mac_scsi_family() && mac_default_image(idx, ext, str, sizeof(str))))
 				{
-					int idx = p[2] - '0';
 					StoreIdx_S(idx, str);
 					if (is_x86() || is_pcxt() || is_pcat286())
 					{

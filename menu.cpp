@@ -1239,7 +1239,7 @@ static bool mra_pending_target(const char *p)
 	if (p[idx] == 'S') idx++;
 	if (p[idx] == 'C') idx++;
 
-	int num = (p[idx] >= '0' && p[idx] <= '9') ? p[idx] - '0' : 0;
+	int num = image_slot(p + idx);
 	return num == mgl->item[mgl->current].index;
 }
 
@@ -2321,7 +2321,7 @@ void HandleUI(void)
 							if (p[idx] == 'S') idx++;
 							if (p[idx] == 'C') idx++;
 
-							int num = (p[idx] >= '0' && p[idx] <= '9') ? p[idx] - '0' : 0;
+							int num = (p[0] == 'S') ? image_slot(p + idx) : (p[idx] >= '0' && p[idx] <= '9') ? p[idx] - '0' : 0;
 							if (!mgl->done && num == mgl->item[mgl->current].index && (p[0] == mgl->item[mgl->current].type)) mgl->item[mgl->current].submenu = selentry;
 
 							if ((is_x86() || (is_pcat286() && p[0] == 'S')) &&
@@ -2754,8 +2754,7 @@ void HandleUI(void)
 							idx++;
 						}
 
-						ioctl_index = 0;
-						if ((p[idx] >= '0' && p[idx] <= '9') || is_x86() || is_pcxt() || is_pcat286()) ioctl_index = p[idx] - '0';
+						ioctl_index = image_slot(p + idx);
 						substrcpy(ext, p, 1);
 						while (strlen(ext) % 3) strcat(ext, " ");
 
