@@ -4260,6 +4260,8 @@ unsigned char user_io_ext_idx(char *name, char* ext)
 
 			if (found)
 			{
+				// only 2 bits are sent to the core: all filters past the 4th share 3
+				if (idx > 3) idx = 3;
 				printf("%d\n", idx);
 				return idx;
 			}

@@ -390,10 +390,11 @@ static int abm_dev_num = 0;
 
 static char* GetExt(char *ext)
 {
-	static char extlist[32];
+	static char extlist[128];
 	char *p = extlist;
 
-	while (*ext) {
+	// each entry takes up to 4 characters and a terminator
+	while (*ext && (p - extlist) <= (int)sizeof(extlist) - 5) {
 		strcpy(p, ",");
 		strncat(p, ext, 3);
 		while (*(p + strlen(p) - 1) == ' ') *(p + strlen(p) - 1) = 0;
