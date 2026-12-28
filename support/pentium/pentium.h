@@ -5,6 +5,7 @@
 #include "../../file_io.h"
 
 char is_pentium_pc(void);
+void pentium_reset(void);
 void pentium_poll(void);
 
 int pentium_mount_hook(int index, const char *name, fileTYPE *f, int *writable);
