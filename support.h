@@ -42,6 +42,8 @@
 #include "support/skinkmax/skinkmax.h"
 #include "support/skinkmax/skinkmax_enet.h"
 #include "support/skinkmax/skinkmax_share.h"
+#include "support/pentium/pentium.h"
+#include "support/pentium/pentium_enet.h"
 
 // Archie support
 #include "support/archie/archie.h"
