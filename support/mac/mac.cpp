@@ -22,13 +22,20 @@ static char is_core_named(const char *n)
 	    || !strncasecmp(user_io_get_core_name(1), n, len);
 }
 
+// Exact match: "macii" is also a prefix of other cores' names.
+static bool is_macii()
+{
+	static const bool macii = !strcasecmp(user_io_get_core_name(1), "macii");
+	return macii;
+}
+
 char is_mac_scsi_family()
 {
 	static int type = 0;
 	if (!type)
 	{
 		type = (is_core_named("maclc") || is_core_named("macplus") || is_core_named("macquadra800")
-	    || is_core_named("macppc7300") || is_core_named("pippin")) ? 1 : 2;
+	    || is_core_named("macppc7300") || is_core_named("pippin") || is_macii()) ? 1 : 2;
 		if (type == 1)
 		{
 			sd_service = mac_sd_service;
@@ -43,7 +50,8 @@ char is_mac_scsi_optimized()
 	static int type = 0;
 	if (!type)
 	{
-		type = (is_core_named("macquadra800") || is_core_named("macppc7300") || is_core_named("pippin")) ? 1 : 2;
+		type = (is_core_named("macquadra800") || is_core_named("maclc475")
+		    || is_core_named("macppc7300") || is_core_named("pippin")) ? 1 : 2;
 	}
 	return type == 1;
 }
@@ -72,8 +80,14 @@ char is_mac_ring_eth()
 // than sharing one predicate. A wrong slot corrupts another device's stream:
 //   MacPlus   — has the CD-ROM slot but NOT the Toolbox slots. Its slot 3 is
 //               the second floppy, and it has no slot 5 at all (VDNUM = 5).
+//   MacII     — no Toolbox slots either: its slots 3 and 5 are unused.
 static int mac_cd_ok(void)      { return is_mac_scsi_family(); }
-static int mac_toolbox_ok(void) { static int macplus = -1; if (macplus < 0) macplus = is_core_named("macplus"); return mac_cd_ok() && !macplus; }
+static int mac_toolbox_ok(void)
+{
+	static int no_toolbox = -1;
+	if (no_toolbox < 0) no_toolbox = is_core_named("macplus") || is_macii();
+	return mac_cd_ok() && !no_toolbox;
+}
 
 int mac_toolbox_slot()    { return mac_toolbox_ok() ? MAC_TOOLBOX_SLOT    : -1; }
 int mac_cdrom_slot()      { return is_bebox() ? BEBOX_CDROM_SLOT : (mac_cd_ok() ? MAC_CDROM_SLOT : -1); }
@@ -218,7 +232,7 @@ void mac_poll()
 	// the repulse. Gate it on the drive's own slot.
 	if (mac_cdrom_slot() >= 0) mac_cdrom_poll();
 
-	mac_eth_poll();
+	if (!is_macii()) mac_eth_poll();
 	mac_disk_poll();
 }
 
