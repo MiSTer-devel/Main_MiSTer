@@ -119,23 +119,60 @@ static int valid_unicast_mac(const uint8_t *m)
 	return (m[0] | m[1] | m[2] | m[3] | m[4] | m[5]) != 0;
 }
 
+static void mix_file_crc(const char *path, uint32_t *crc, int *seeded)
+{
+	FILE *f = fopen(path, "r");
+	if (!f) return;
+	char buf[128];
+	size_t n = fread(buf, 1, sizeof(buf), f);
+	fclose(f);
+	while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) n--;
+	if (!n) return;
+	for (size_t i = 0; i < n; i++)
+		*crc = crc_tab[(*crc ^ (uint8_t)buf[i]) & 0xFF] ^ (*crc >> 8);
+	*seeded = 1;
+}
+
 static uint64_t prom_mac(void)
 {
-	uint8_t m[6] = {0x00, 0xE0, 0x4C, 0x50, 0x35, 0x43};
-	FILE *f = fopen("/sys/class/net/eth0/address", "r");
-	if (f)
+	static uint64_t cached = 0;
+	if (cached) return cached;
+
+	uint32_t h = 0xFFFFFFFF;
+	int seeded = 0;
+	mix_file_crc("/sys/class/net/eth0/address", &h, &seeded);
+	mix_file_crc("/sys/class/net/eth1/address", &h, &seeded);
+	mix_file_crc("/sys/block/mmcblk0/device/cid", &h, &seeded);
+	if (!seeded)
 	{
-		unsigned b[6];
-		if (fscanf(f, "%x:%x:%x:%x:%x:%x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) == 6)
+		FILE *f = fopen("/dev/urandom", "rb");
+		if (f)
 		{
-			m[3] = (uint8_t)b[3];
-			m[4] = (uint8_t)b[4];
-			m[5] = (uint8_t)b[5];
+			uint8_t r[4];
+			if (fread(r, 1, sizeof(r), f) == sizeof(r))
+			{
+				for (size_t i = 0; i < sizeof(r); i++)
+					h = crc_tab[(h ^ r[i]) & 0xFF] ^ (h >> 8);
+				seeded = 1;
+			}
+			fclose(f);
 		}
-		fclose(f);
 	}
+
+	uint8_t m[6] = {0x00, 0xE0, 0x4C, 0x50, 0x35, 0x43};
+	if (seeded)
+	{
+		h = ~h;
+		m[3] = (uint8_t)((h ^ (h >> 24)) & 0xFF);
+		m[4] = (uint8_t)((h >> 8) & 0xFF);
+		m[5] = (uint8_t)((h >> 16) & 0xFF);
+		if (!(m[3] | m[4] | m[5]) || (m[3] == 0xFF && m[4] == 0xFF && m[5] == 0xFF))
+			m[3] ^= 0x50;
+	}
+
 	uint64_t v = (1ULL << 63);
 	for (int i = 0; i < 6; i++) v |= ((uint64_t)m[i] << (8 * i));
+	cached = v;
 	return v;
 }
 
