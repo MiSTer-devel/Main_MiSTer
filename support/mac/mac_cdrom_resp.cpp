@@ -171,6 +171,8 @@ int mac_cd_table_2(const mac_cd_toc *t, uint8_t *tab)
 	a2[8] = mac_cd_bin2bcd(m); a2[9] = mac_cd_bin2bcd(s); a2[10] = mac_cd_bin2bcd(f);
 
 	uint8_t fm = 0, fs = 0, ff = 0;
+	int sess = 0, last_dt = 0;
+	uint8_t lm = 0, ls = 0, lf = 0;
 	for (int k = 0; k < w; k++)
 	{
 		uint8_t *r = tab + 37 + 11 * k;
@@ -178,11 +180,21 @@ int mac_cd_table_2(const mac_cd_toc *t, uint8_t *tab)
 		r[0] = 0x01; r[1] = t->ctrl[k]; r[3] = (uint8_t)(k + 1);
 		r[8] = mac_cd_bin2bcd(m); r[9] = mac_cd_bin2bcd(s); r[10] = mac_cd_bin2bcd(f);
 		if (k == 0) { fm = m; fs = s; ff = f; }
+		if (t->ctrl[k] & 0x04) { sess++; last_dt = k; lm = m; ls = s; lf = f; }
 	}
 
 	uint8_t *sp = tab + 496;
-	sp[1] = 0x0A; sp[2] = 0x01; sp[3] = 0x01; sp[5] = fctrl; sp[6] = 0x01;
-	sp[9] = fm; sp[10] = fs; sp[11] = ff;
+	if (sess > 1)
+	{
+		sp[1] = 0x0A; sp[2] = 0x01; sp[3] = (uint8_t)sess;
+		sp[5] = t->ctrl[last_dt]; sp[6] = (uint8_t)(last_dt + 1);
+		sp[9] = lm; sp[10] = ls; sp[11] = lf;
+	}
+	else
+	{
+		sp[1] = 0x0A; sp[2] = 0x01; sp[3] = 0x01; sp[5] = fctrl; sp[6] = 0x01;
+		sp[9] = fm; sp[10] = fs; sp[11] = ff;
+	}
 	return dlen + 2;
 }
 
