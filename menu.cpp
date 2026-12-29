@@ -2365,6 +2365,13 @@ void HandleUI(void)
 									strcpy(pos, GetExt(pos, pos - s));
 								}
 							}
+							else if (is_pentium_pc() && (p[0] == 'S') && get_image_name(num))
+							{
+								strcpy(s, " ");
+								substrcpy(s + 1, p, 2);
+								strncat(s, " ", sizeof(s) - strlen(s) - 1);
+								strncat(s, get_image_name(num), sizeof(s) - strlen(s) - 1);
+							}
 							else if ((p[0] == 'S') && get_image_name(num))
 							{
 								strcpy(s, "\x16");
@@ -3097,11 +3104,12 @@ void HandleUI(void)
 			int image = d88_image;
 			d88_image = 0;
 
-			if (store_name)
+			if (store_name && !pentium_is_mgl())
 			{
 				char str[64];
 				sprintf(str, "%s.s%d", user_io_get_core_name(), ioctl_index);
-				FileSaveConfig(str, selPath, sizeof(selPath));
+				if (selPath[0]) FileSaveConfig(str, selPath, sizeof(selPath));
+				else FileDeleteConfig(str);
 			}
 
 			menustate = MENU_GENERIC_MAIN1;
@@ -6759,6 +6767,7 @@ void HandleUI(void)
 			else
 			{
 				user_io_status_reset();
+				pentium_reset_settings();
 				char *filename = user_io_create_config_name(1);
 				printf("Saving config to %s\n", filename);
 				user_io_status_save(filename);
