@@ -388,16 +388,22 @@ static advancedButtonMap abm_edit_map = {};
 static advancedButtonMap *abm_edit_ptr = NULL;
 static int abm_dev_num = 0;
 
-static char* GetExt(char *ext)
+static char* GetExt(char *ext, int prefix_len)
 {
 	static char extlist[128];
 	char *p = extlist;
+	extlist[1] = 0;
 
 	// each entry takes up to 4 characters and a terminator
 	while (*ext && (p - extlist) <= (int)sizeof(extlist) - 5) {
 		strcpy(p, ",");
 		strncat(p, ext, 3);
 		while (*(p + strlen(p) - 1) == ' ') *(p + strlen(p) - 1) = 0;
+		if (prefix_len + strlen(extlist + 1) > 29) {
+			if (p == extlist) p++;
+			*p = 0;
+			break;
+		}
 		if (strlen(ext) <= 3) break;
 		ext += 3;
 		p += strlen(p);
@@ -2356,7 +2362,7 @@ void HandleUI(void)
 									strcat(s, " *.");
 									pos = s + strlen(s);
 									substrcpy(pos, p, 1);
-									strcpy(pos, GetExt(pos));
+									strcpy(pos, GetExt(pos, pos - s));
 								}
 							}
 							else if ((p[0] == 'S') && get_image_name(num))
@@ -2379,7 +2385,7 @@ void HandleUI(void)
 								}
 								pos = s + strlen(s);
 								substrcpy(pos, p, 1);
-								strcpy(pos, GetExt(pos));
+								strcpy(pos, GetExt(pos, pos - s));
 							}
 							MenuWrite(entry, s, menusub == selentry, d);
 
