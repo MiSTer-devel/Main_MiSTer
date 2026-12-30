@@ -26,6 +26,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include <inttypes.h>
 #include <ctype.h>
 #include <string.h>
+#include <sys/resource.h>
 #include "menu.h"
 #include "user_io.h"
 #include "input.h"
@@ -48,6 +49,9 @@ int main(int argc, char *argv[])
 	sched_setaffinity(0, sizeof(set), &set);
 
 	offload_start();
+	struct sched_param param = {};
+	if (sched_setscheduler(0, SCHED_OTHER | SCHED_RESET_ON_FORK, &param) < 0) printf("error: sched_setscheduler\n");
+	if (setpriority(PRIO_PROCESS, 0, -15) < 0)	perror("setpriority");
 
 	fpga_io_init();
 
