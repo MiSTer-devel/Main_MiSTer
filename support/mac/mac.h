@@ -11,7 +11,6 @@
 
 // Cores sharing the MacLC scsi.v target and its HPS features.
 char is_mac_scsi_family();
-char is_macplus();
 
 char is_mac_scsi_optimized();
 char mac_cd_read_keeps_audio();
