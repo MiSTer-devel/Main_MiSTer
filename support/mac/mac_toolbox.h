@@ -1,5 +1,4 @@
-// BlueSCSI Toolbox — HPS-side handlers for the Mac SCSI family's two Toolbox
-// slots: file sharing (0xD0-D5) and the CD changer (0xD7/D8/DA).
+// BlueSCSI Toolbox file sharing (0xD0-D5) and CD changer (0xD7/D8/DA).
 
 #ifndef MAC_TOOLBOX_H
 #define MAC_TOOLBOX_H
