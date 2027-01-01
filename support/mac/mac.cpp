@@ -73,8 +73,15 @@ char is_mac_ring_eth()
 	return type == 1;
 }
 
-#define MAC_TOOLBOX_SLOT    3   // MacLC.sv VD_TOOLBOX
-#define MAC_CD_TOOLBOX_SLOT 5   // MacLC.sv VD_CD_TOOLBOX
+#define MAC_TOOLBOX_SLOT    3
+#define MAC_CD_TOOLBOX_SLOT 5   // Separate changer slot on other Macs
+#define MAC_CHANGER_TAG     0x80000000u
+
+static bool mac_shared_toolbox()
+{
+	static const bool shared = is_core_named("maclc");
+	return shared;
+}
 
 // Slot availability is not uniform across the family, so the gates split rather
 // than sharing one predicate. A wrong slot corrupts another device's stream:
@@ -91,7 +98,12 @@ static int mac_toolbox_ok(void)
 
 int mac_toolbox_slot()    { return mac_toolbox_ok() ? MAC_TOOLBOX_SLOT    : -1; }
 int mac_cdrom_slot()      { return is_bebox() ? BEBOX_CDROM_SLOT : (mac_cd_ok() ? MAC_CDROM_SLOT : -1); }
-int mac_cd_toolbox_slot() { return mac_toolbox_ok() ? MAC_CD_TOOLBOX_SLOT : -1; }
+
+int mac_cd_toolbox_slot()
+{
+	if (!mac_toolbox_ok()) return -1;
+	return mac_shared_toolbox() ? MAC_TOOLBOX_SLOT : MAC_CD_TOOLBOX_SLOT;
+}
 
 // CD image translation on the CD-ROM slot: CUE/CHD/raw-2352 become a flat
 // 2048-byte-sector virtual disc; flat ISO/TOAST stays on the generic path.
@@ -192,9 +204,9 @@ int mac_default_image(int slot, const char *ext, char *out, size_t len)
 
 // Announce a Toolbox slot once per core session: the UIO_SET_SDSTAT pulse
 // sets img_mounted[slot], which latches the core-side ready flag.
-static void announce_slot(int slot)
+static void announce_slot(int slot, bool readonly = true)
 {
-	spi_uio_cmd8(UIO_SET_SDSTAT, (uint8_t)((1 << slot) | 0x80));
+	spi_uio_cmd8(UIO_SET_SDSTAT, (uint8_t)((1 << slot) | (readonly ? 0x80 : 0)));
 }
 
 void mac_poll()
@@ -219,7 +231,8 @@ void mac_poll()
 	{
 		if (!cdc_inited)
 		{
-			announce_slot(cdc_slot);
+			// On the LC, a writable slot 3 pulse also releases floppy slot 5.
+			announce_slot(cdc_slot, !mac_shared_toolbox());
 			printf("BlueSCSI CD Changer: control slot %d (folder \"%s\")\n", cdc_slot, cdchanger_dir());
 			cdc_inited = 1;
 		}
@@ -254,7 +267,13 @@ int mac_sd_service(int disk, fileTYPE *f, int op, uint64_t lba, int sz, int ack)
 	// op and stage the reply; op 1 = status (lba 0) or DataIn (lba 1+k).
 	if (disk == mac_toolbox_slot() || disk == mac_cd_toolbox_slot())
 	{
-		int cdc = (disk == mac_cd_toolbox_slot());
+		bool cdc = disk == mac_cd_toolbox_slot();
+		if (mac_shared_toolbox())
+		{
+			cdc = (lba & MAC_CHANGER_TAG) != 0;
+			lba &= ~MAC_CHANGER_TAG;
+		}
+
 		if (op == 2)
 		{
 			EnableIO();
