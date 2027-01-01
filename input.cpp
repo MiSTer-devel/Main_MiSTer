@@ -5653,9 +5653,11 @@ int input_test(int getchar)
 	{
 		int timeout = 0;
 		if (is_menu() && video_fb_state()) timeout = 25;
+		const unsigned long loop_end = timeout ? GetTimer(timeout) : 0;
 
 		while (1)
 		{
+			if (loop_end && CheckTimer(loop_end)) break;
 			if (!getchar) wiimote_input_poll(input_cb);
 			if (cfg.rumble && !is_menu())
 			{
