@@ -956,7 +956,10 @@ int minimig_dsnd_loaded()
 
 unsigned int minimig_core_extcfg()
 {
-	return dsnd_ok ? minimig_get_extcfg() : (minimig_get_extcfg() & ~0x180000);
+	unsigned int ext_cfg = minimig_get_extcfg() & ~MINIMIG_EXTCFG_NO_A2065;
+	if (!dsnd_ok) ext_cfg &= ~0x180000;
+	if (a2065_get_iface() == A2065_OFF) ext_cfg |= MINIMIG_EXTCFG_NO_A2065;
+	return ext_cfg;
 }
 
 void minimig_dsnd_load()

@@ -7414,7 +7414,7 @@ void HandleUI(void)
 
 	case MENU_MINIMIG_CHIPSET1:
 		helptext_idx = HELPTEXT_CHIPSET;
-		menumask = 0xFFF;
+		menumask = 0x1FFF;
 		OsdSetTitle("System");
 		parentstate = menustate;
 
@@ -7474,11 +7474,13 @@ void HandleUI(void)
 		strcpy(s, " Ethernet : ");
 		strcat(s, a2065_iface_msg(a2065_get_iface()));
 		OsdWrite(m++, s, menusub == 9, 0);
-		sprintf(s, " FDD Turbo: %s", minimig_config.floppy.speed ? "On" : "Off");
+		sprintf(s, " Toccata  : %s", (minimig_get_extcfg() & MINIMIG_EXTCFG_NO_TOCCATA) ? "Off" : "On");
 		OsdWrite(m++, s, menusub == 10, 0);
+		sprintf(s, " FDD Turbo: %s", minimig_config.floppy.speed ? "On" : "Off");
+		OsdWrite(m++, s, menusub == 11, 0);
 
 		for (int i = m; i < OsdGetSize() - 1; i++) OsdWrite(i, "", 0, 0);
-		OsdWrite(OsdGetSize() - 1, STD_BACK, menusub == 11, 0);
+		OsdWrite(OsdGetSize() - 1, STD_BACK, menusub == 12, 0);
 
 		menustate = MENU_MINIMIG_CHIPSET2;
 		break;
@@ -7642,13 +7644,18 @@ void HandleUI(void)
 				a2065_set_iface(m2);
 				menustate = MENU_MINIMIG_CHIPSET1;
 			}
-			else if (menusub == 10 && select)
+			else if (menusub == 10)
+			{
+				minimig_set_extcfg(minimig_get_extcfg() ^ MINIMIG_EXTCFG_NO_TOCCATA);
+				menustate = MENU_MINIMIG_CHIPSET1;
+			}
+			else if (menusub == 11 && select)
 			{
 				minimig_config.floppy.speed ^= 1;
 				minimig_ConfigFloppy(minimig_config.floppy.drives, minimig_config.floppy.speed);
 				menustate = MENU_MINIMIG_CHIPSET1;
 			}
-			else if (menusub == 11)
+			else if (menusub == 12)
 			{
 				menustate = MENU_MINIMIG_MAIN1;
 				menusub = 10;

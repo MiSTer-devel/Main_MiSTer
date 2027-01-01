@@ -17,6 +17,9 @@
 // build at $A80000), not HRTmon: the core's status bit 55
 #define MINIMIG_EXTCFG_AR 0x800000
 
+#define MINIMIG_EXTCFG_NO_A2065   0x1000000
+#define MINIMIG_EXTCFG_NO_TOCCATA 0x2000000
+
 #define CONFIG_FLOPPY1X  0
 #define CONFIG_FLOPPY2X  1
 
