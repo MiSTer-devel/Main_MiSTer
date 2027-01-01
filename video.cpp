@@ -1450,6 +1450,8 @@ int hdmi_has_int()
 	return has_int;
 }
 
+static int hdmi_bitstream = 0;
+
 bool video_audio_96k()
 {
 	if (cfg.hdmi_audio_96k != HDMI_AUDIO_AUTO) return cfg.hdmi_audio_96k == 1;
@@ -1477,11 +1479,12 @@ static void hdmi_config_audio()
 
 		0x0B, 0b00001110,		//
 
-		0x0C, 0b00000100,		// [7] 0 = Use sampling rate from I2S stream.   1 = Use samp rate from I2C Register.
+		0x0C, (uint8_t)(hdmi_bitstream ? 0b01000100 : 0b00000100),	// [7] 0 = Use sampling rate from I2S stream.   1 = Use samp rate from I2C Register.
 								// [6] 0 = Use Channel Status bits from stream. 1 = Use Channel Status bits from I2C register.
 								// [2] 1 = I2S0 Enable.
 								// [1:0] I2S Format: 00 = Standard. 01 = Right Justified. 10 = Left Justified. 11 = AES.
 
+		0x12, (uint8_t)(hdmi_bitstream ? 0b10100000 : 0),	// Channel Status: [7] 1 = not PCM. [5] 1 = no copyright.
 		0x0D, 0b00010000,		// [4:0] I2S Bit (Word) Width for Right-Justified.
 		0x14, 0b00000010,		// [3:0] Audio Word Length. b0010 = 16 bits.
 		0x15, (uint8_t)((audio_96k ? 0x80 : 0x00) | 0b0100000),	// I2S Sampling Rate [7:4]. b0000 = (44.1KHz). b0010 = 48KHz.
@@ -1502,6 +1505,13 @@ static void hdmi_config_audio()
 		int res = i2c_smbus_write_byte_data(hdmi_main_fd, init_data[i], init_data[i + 1]);
 		if (res < 0) printf("i2c: write error (%02X %02X): %d\n", init_data[i], init_data[i + 1], res);
 	}
+}
+
+void video_hdmi_bitstream(int on)
+{
+	if (hdmi_main_fd < 0 || hdmi_bitstream == on) return;
+	hdmi_bitstream = on;
+	hdmi_config_audio();
 }
 
 static void hdmi_config_init()

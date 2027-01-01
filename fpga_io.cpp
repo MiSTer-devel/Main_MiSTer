@@ -17,6 +17,7 @@
 #include "shmem.h"
 #include "offload.h"
 #include "ide.h"
+#include "video.h"
 
 #include "fpga_base_addr_ac5.h"
 #include "fpga_manager.h"
@@ -667,6 +668,7 @@ void app_restart(const char *path, const char *xml, const char *exe)
 
 void fpga_core_reset(int reset)
 {
+	if (reset) video_hdmi_bitstream(0);
 	uint32_t gpo = fpga_gpo_read() & ~0xC0000000;
 	fpga_gpo_write(reset ? gpo | 0x40000000 : gpo | 0x80000000);
 }

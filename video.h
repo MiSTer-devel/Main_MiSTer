@@ -42,6 +42,7 @@ void  video_poll();
 
 int   video_get_edid(uint8_t **buf, int *size);
 void  video_hdmi_power(int on);
+void  video_hdmi_bitstream(int on);
 
 int   video_get_scaler_flt(int type);
 void  video_set_scaler_flt(int type, int n);
