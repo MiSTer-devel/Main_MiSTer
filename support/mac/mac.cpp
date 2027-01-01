@@ -29,6 +29,13 @@ static bool is_macii()
 	return macii;
 }
 
+char is_macplus()
+{
+	static int type = 0;
+	if (!type && user_io_get_core_name(1)[0]) type = strcasecmp(user_io_get_core_name(1), "MACPLUS") ? 2 : 1;
+	return (type == 1);
+}
+
 char is_mac_scsi_family()
 {
 	static int type = 0;

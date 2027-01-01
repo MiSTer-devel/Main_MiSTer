@@ -1583,6 +1583,16 @@ void user_io_init(const char *path, const char *xml)
 								sprintf(mainpath, "%s/boot%d.rom", home, i);
 								user_io_file_tx(mainpath, i << 6);
 							}
+
+							// MacPlus has more ROMs. Slots 4 and up need a 16-bit index.
+							if (is_macplus())
+							{
+								for (int i = 4; i < 8; i++)
+								{
+									sprintf(mainpath, "%s/boot%d.rom", home, i);
+									user_io_file_tx_a(mainpath, i << 6);
+								}
+							}
 						}
 
 						// legacy style of rom
