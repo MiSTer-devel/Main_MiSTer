@@ -282,6 +282,16 @@ static int find_linux_code_for_button(const char *btn_name, uint16_t *btn_map, u
 #define test_bit(bit, array)  (array [bit / 8] & (1 << (bit % 8)))
 
 
+//SDL's guess (GuessIfAxesAreDigitalHat): a hat pair is a digital hat when both axes range
+//-1..1, or when neither has fuzz, flat or resolution. Any other hat pair is a pair of analog axes.
+bool gcdb_hat_is_digital(const input_absinfo *x, const input_absinfo *y)
+{
+	if (!x && !y) return false;
+	if ((!x || (x->minimum == -1 && x->maximum == 1)) && (!y || (y->minimum == -1 && y->maximum == 1))) return true;
+	if ((!x || (!x->fuzz && !x->flat && !x->resolution)) && (!y || (!y->fuzz && !y->flat && !y->resolution))) return true;
+	return false;
+}
+
 bool get_ctrl_index_maps(int dev_fd, const char *guid, uint16_t *btn_map, uint16_t *abs_map)
 {
 	if (!btn_map || !abs_map) return false;
@@ -324,9 +334,9 @@ bool get_ctrl_index_maps(int dev_fd, const char *guid, uint16_t *btn_map, uint16
 	  printf("Gamecontrollerdb: mapping analog axes for %s ", guid);
 	if (ioctl(dev_fd, EVIOCGBIT(EV_ABS, sizeof(absbits)), absbits) >= 0)
 	{
-		//The "correct" way is to test  all the way to ABS_MAX and skip any hats the device has.
-		//Mister handles hats differently and it is unlikely most things in the db files have axes beyond
-		//The normal sticks+triggers...
+		//Axes are numbered the way SDL numbers them: every axis below ABS_MAX in code order,
+		//skipping hat pairs that look digital (those are hN). Axes below ABS_HAT0X come first,
+		//so their numbers do not depend on what follows.
 		for (int i = 0; i < ABS_HAT0X; i++)
 		{
 			if (test_bit(i, absbits))
@@ -337,14 +347,27 @@ bool get_ctrl_index_maps(int dev_fd, const char *guid, uint16_t *btn_map, uint16
 			}
 		}
 
-		//Just for debugging purposes...
+		//Analog hat pairs (hid-steam's trackpads and triggers, for example) and axes above the hats.
+		bool digital_hat[(ABS_HAT3Y - ABS_HAT0X) / 2 + 1] = {};
+		for (int i = ABS_HAT0X; i <= ABS_HAT3Y; i += 2)
+		{
+			input_absinfo x = {}, y = {};
+			const bool has_x = test_bit(i, absbits) && ioctl(dev_fd, EVIOCGABS(i), &x) >= 0;
+			const bool has_y = test_bit(i + 1, absbits) && ioctl(dev_fd, EVIOCGABS(i + 1), &y) >= 0;
+			digital_hat[(i - ABS_HAT0X) / 2] = gcdb_hat_is_digital(has_x ? &x : NULL, has_y ? &y : NULL);
+		}
+
 		for (int i = ABS_HAT0X; i < ABS_MAX; i++)
 		{
-				if (test_bit(i, absbits))
-				{
-					//printf("(debug)a%d->%d ", abs_cnt, i);
-					abs_cnt++;
-				}
+			if (!test_bit(i, absbits)) continue;
+			if (i <= ABS_HAT3Y && digital_hat[(i - ABS_HAT0X) / 2]) continue;
+
+			input_absinfo info = {};
+			if (ioctl(dev_fd, EVIOCGABS(i), &info) < 0) continue;
+
+			//printf("a%d->%d ", abs_cnt, i);
+			abs_map[abs_cnt] = i;
+			abs_cnt++;
 		}
 	}
 	else read = false;
@@ -400,7 +423,21 @@ void gcdb_show_string_for_ctrl_map(uint16_t bustype, uint16_t vid, uint16_t pid,
 				{
 						bool is_max = i_code & 0x1;
 						uint16_t axis_idx = (i_code - KEY_EMU) >> 1;
-						if (axis_idx >= ABS_HAT0X && axis_idx <= ABS_HAT3Y)
+						int aidx = -1;
+						for (unsigned int j = 0; j < sizeof(abs_map)/sizeof(uint16_t); j++)
+						{
+							if (abs_map[j] == axis_idx)
+							{
+								aidx = j;
+								break;
+							}
+						}
+						if (aidx >= 0)
+						{
+							//Mister 'fake' analog digital inputs.
+							printf("%s:%ca%d,", sdlname, is_max ? '+' : '-', aidx);
+						}
+						else if (axis_idx >= ABS_HAT0X && axis_idx <= ABS_HAT3Y)
 						{
 							uint8_t hat_num = (axis_idx - ABS_HAT0X)/2;
 							bool axis_is_y = (axis_idx - ABS_HAT0X)%2;
@@ -414,19 +451,6 @@ void gcdb_show_string_for_ctrl_map(uint16_t bustype, uint16_t vid, uint16_t pid,
 							if (hat_sub)
 							{
 								printf("%s:h%d.%d,", sdlname, hat_num, hat_sub);
-							}
-						} else {
-							//Mister 'fake' analog digital inputs.
-							for(unsigned int j=0; j < sizeof(abs_map)/sizeof(uint16_t); j++)
-							{
-								if (abs_map[j] == axis_idx)
-								{
-									if (is_max)
-										printf("%s:+a%d,", sdlname, j);
-									else
-										printf("%s:-a%d,", sdlname, j);
-									break;
-								}
 							}
 						}
 				} else if (cur_map[i] & MAP_FLAG_ANALOG) { //Analog
