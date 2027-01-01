@@ -612,9 +612,19 @@ int map_entry_uses_axis(uint32_t map, uint16_t axis)
 	return map >= KEY_EMU && map <= last_axis_key && ((map - KEY_EMU) >> 1) == axis;
 }
 
+// A hat pair is left to the d-pad unless it looks analog by the gamecontrollerdb rule
+// (hid-steam reports its triggers on ABS_HAT2Y/ABS_HAT2X).
+static int trigger_hat_axis_is_digital(uint16_t axis)
+{
+	const uint16_t base = ABS_HAT0X + ((axis - ABS_HAT0X) & ~1);
+	const input_absinfo *x = mapping_trigger_capture.has_axis[base] ? &mapping_trigger_capture.absinfo[base] : NULL;
+	const input_absinfo *y = mapping_trigger_capture.has_axis[base + 1] ? &mapping_trigger_capture.absinfo[base + 1] : NULL;
+	return (!x && !y) || gcdb_hat_is_digital(x, y);
+}
+
 static int trigger_axis_is_reserved(int dev, uint16_t axis)
 {
-	if (axis >= ABS_HAT0X && axis <= ABS_HAT3Y) return 1;
+	if (axis >= ABS_HAT0X && axis <= ABS_HAT3Y && trigger_hat_axis_is_digital(axis)) return 1;
 	if ((axis == ABS_RUDDER || axis == ABS_WHEEL) && input[dev].quirk != QUIRK_WHEEL) return 1;
 
 	for (int i = 0; i < (int)(sizeof(tmp_axis) / sizeof(tmp_axis[0])); i++)
