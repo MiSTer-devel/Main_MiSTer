@@ -443,7 +443,7 @@ static void ini_parse_var(char* buf)
 			{
 				if (cfg.debug == 2 && !debug_file)
 				{
-					debug_file = fopen("/tmp/debug.txt", "w");
+					debug_file = fopen("/tmp/debug.txt", "we");
 					setvbuf(debug_file, NULL, _IONBF, 0);
 				}
 				stdout = (cfg.debug == 2) ? debug_file : cfg.debug ? orig_stdout : dev_null;

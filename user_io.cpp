@@ -782,6 +782,10 @@ static void parse_config()
 					{
 						pcfx_set_image(idx, str);
 					}
+					else if (is_nuon())
+					{
+						nuon_set_image(idx, str);
+					}
 					else
 					{
 						if (!is_c128()) user_io_set_index((user_io_ext_idx(str, ext) << 6) | idx);
@@ -1433,6 +1437,7 @@ void user_io_init(const char *path, const char *xml)
 	is_marty();
 	is_pcfx();
 	is_playdia();
+	is_nuon();
 	is_apple3();
 	is_pc88();
 	is_st();
@@ -1571,6 +1576,7 @@ void user_io_init(const char *path, const char *xml)
 					if (is_marty()) marty_init();
 					if (is_videobrain()) videobrain_init();
 					if (is_pcfx()) pcfx_init();
+					if (is_nuon()) nuon_init();
 
 					if (!strlen(path) || !user_io_file_tx(path, 0, 0, 0, 1))
 					{
@@ -1671,6 +1677,7 @@ void user_io_init(const char *path, const char *xml)
 		if (is_marty() && xml && isXmlName(xml) == 2) marty_mgl_premount();
 		if (is_pcfx() && xml && isXmlName(xml) == 2) pcfx_mgl_premount();
 		if (is_playdia() && xml && isXmlName(xml) == 2) playdia_mgl_premount();
+		if (is_nuon() && xml && isXmlName(xml) == 2) nuon_mgl_premount();
 
 		// release reset
 		if (!is_minimig() && !is_st()) user_io_status_set("[0]", 0);
