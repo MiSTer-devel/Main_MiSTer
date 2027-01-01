@@ -79,7 +79,7 @@ char is_mac_ring_eth()
 
 static bool mac_shared_toolbox()
 {
-	static const bool shared = is_core_named("maclc");
+	static const bool shared = is_core_named("maclc") || is_macii();
 	return shared;
 }
 
@@ -87,12 +87,11 @@ static bool mac_shared_toolbox()
 // than sharing one predicate. A wrong slot corrupts another device's stream:
 //   MacPlus   — has the CD-ROM slot but NOT the Toolbox slots. Its slot 3 is
 //               the second floppy, and it has no slot 5 at all (VDNUM = 5).
-//   MacII     — no Toolbox slots either: its slots 3 and 5 are unused.
 static int mac_cd_ok(void)      { return is_mac_scsi_family(); }
 static int mac_toolbox_ok(void)
 {
 	static int no_toolbox = -1;
-	if (no_toolbox < 0) no_toolbox = is_core_named("macplus") || is_macii();
+	if (no_toolbox < 0) no_toolbox = is_core_named("macplus");
 	return mac_cd_ok() && !no_toolbox;
 }
 

@@ -17,7 +17,7 @@ char mac_cd_read_keeps_audio();
 
 char is_mac_ring_eth();
 
-// hps_io slots; -1 = the core lacks the device. The LC shares slot 3 between services.
+// hps_io slots; -1 = the core lacks the device. MacLC and MacII share slot 3 between services.
 // A wrong slot corrupts another device's sector stream.
 int mac_toolbox_slot();
 int mac_cdrom_slot();
