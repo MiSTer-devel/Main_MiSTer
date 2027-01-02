@@ -32,6 +32,13 @@ static inline uint64_t now_us(void)
 	return (uint64_t)ts.tv_sec * 1000000ull + ts.tv_nsec / 1000;
 }
 
+static void reset_queue(void)
+{
+	for (int i = 0; i < nq; i++) q[i].dst = 0;
+	nq = 0;
+	xnext = 0;
+}
+
 void q8_init(const q8_mailbox *m)
 {
 	mbx = *m;
@@ -60,8 +67,7 @@ static int run(void)
 		}
 		if ((uint8_t)*mbx.stat != seq)
 		{
-			nq = 0;
-			xnext = 0;
+			reset_queue();
 			return -1;
 		}
 		stale = 0;
@@ -91,8 +97,7 @@ static int run(void)
 	if (!rc) for (int i = 0; i < nq; i++)
 		if (!q[i].wr && q[i].dst)
 			memcpy(q[i].dst, (const void *)(mbx.xfer + q[i].xoff + (q[i].ga & 3)), q[i].len);
-	nq = 0;
-	xnext = 0;
+	reset_queue();
 	return rc;
 }
 
@@ -142,14 +147,17 @@ static int rd(uint32_t ga, uint8_t *dst, uint32_t len, int want_ahead)
 		memcpy(dst, ahead, len);
 		return 0;
 	}
-	if (enqueue(ga, len, 0, 0, dst)) return -1;
-	return run();
+	if (enqueue(ga, len, 0, 0, 0)) return -1;
+	uint32_t xoff = q[nq - 1].xoff;
+	if (run()) return -1;
+	memcpy(dst, (const void *)(mbx.xfer + xoff + (ga & 3)), len);
+	return 0;
 }
 
 int q8_read_words(uint32_t ga, uint16_t *v, int n, int stride)
 {
 	uint8_t b[64 * 4];
-	if (n <= 0 || n > 64) return -1;
+	if (n <= 0 || n > 64 || (stride != 2 && stride != 4)) return -1;
 	if (rd(ga, b, (uint32_t)n * stride, 1)) return -1;
 	for (int i = 0; i < n; i++)
 	{
@@ -162,7 +170,7 @@ int q8_read_words(uint32_t ga, uint16_t *v, int n, int stride)
 int q8_write_words(uint32_t ga, const uint16_t *v, int n, int stride)
 {
 	uint8_t b[64 * 4];
-	if (n <= 0 || n > 64) return -1;
+	if (n <= 0 || n > 64 || (stride != 2 && stride != 4)) return -1;
 	memset(b, 0, (size_t)n * stride);
 	for (int i = 0; i < n; i++)
 	{
