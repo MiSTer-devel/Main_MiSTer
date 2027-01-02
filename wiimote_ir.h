@@ -4,6 +4,7 @@
 #include <linux/input.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 struct wiimote_ir_state
 {
@@ -16,8 +17,12 @@ struct wiimote_ir_state
 	int midpoint_x, midpoint_y;
 	int midpoint_separation;
 	int gravity_x, gravity_y;
+	int gravity_reference[3];
+	uint64_t gravity_since, gravity_last;
+	unsigned gravity_samples;
 	bool gravity_valid;
 	bool orientation_resolved;
+	bool have_orientation;
 	bool have_pair;
 	bool calibrated;
 	bool active;
@@ -34,26 +39,51 @@ struct wiimote_ir_state
 		midpoint_y = 384;
 		midpoint_separation = 0;
 		gravity_x = gravity_y = 0;
-		gravity_valid = orientation_resolved = false;
+		orientation_resolved = have_orientation = false;
+		clear_gravity();
+	}
+
+	void clear_gravity()
+	{
+		gravity_valid = false;
+		gravity_since = gravity_last = 0;
+		gravity_samples = 0;
 	}
 
 	void tracking_lost()
 	{
-		// Hold the last aim, but do not use a stale pair to interpret new LEDs.
+		// Discard pair identity, but retain its orientation as a provisional
+		// reference until stable gravity can resolve a returning pair.
 		have_pair = false;
-		gravity_valid = orientation_resolved = false;
+		orientation_resolved = false;
+		clear_gravity();
 	}
 
-	void set_gravity(int x, int y, int z)
+	void set_gravity(int x, int y, int z, uint64_t now)
 	{
 		gravity_valid = false;
-		if (x < -512 || x > 512 || y < -512 || y > 512 || z < -512 || z > 512) return;
+		if (x < -512 || x > 512 || y < -512 || y > 512 || z < -512 || z > 512) { clear_gravity(); return; }
 		int64_t projected = (int64_t)x * x + (int64_t)z * z;
 		int64_t total = projected + (int64_t)y * y;
 		// Linux reports approximately 100 accelerometer counts per g. Reject
 		// weak/strong acceleration and near-vertical pointing, where gravity
 		// has too little projection onto the camera plane to resolve roll.
-		gravity_valid = total >= 64 * 64 && total <= 256 * 256 && projected * 4 >= total;
+		if (total < 75 * 75 || total > 125 * 125 || projected * 4 < total) { clear_gravity(); return; }
+		// A fast pitch movement can briefly reverse apparent gravity even
+		// without rotating the remote upside down. Never lock a returning IR
+		// pair to that single sample: require 100 ms of steady, near-1g data.
+		bool steady = gravity_samples && now >= gravity_last && now - gravity_last <= 50000 &&
+			abs(x - gravity_reference[0]) <= 10 && abs(y - gravity_reference[1]) <= 10 && abs(z - gravity_reference[2]) <= 10;
+		if (!steady)
+		{
+			gravity_since = now;
+			gravity_samples = 1;
+			gravity_reference[0] = x; gravity_reference[1] = y; gravity_reference[2] = z;
+		}
+		else if (now > gravity_last && gravity_samples < 4) ++gravity_samples;
+		gravity_last = now;
+		if (gravity_samples < 4 || now - gravity_since < 100000) return;
+		gravity_valid = true;
 		// Upright is +Z. In the raw IR camera coordinates the bar direction is
 		// (Z,X): positive accelerometer X selects positive IR Y. X mirroring
 		// happens after roll correction, so do not invert this reference here.
@@ -192,8 +222,9 @@ struct wiimote_ir_state
 		int dy = point[second][1] - point[first][1];
 		// Slot order does not identify left/right. Use gravity for the first
 		// trustworthy orientation, then follow continuous IR roll/slot changes.
-		// Without gravity, a fresh acquisition starts from an upright assumption.
-		int direction = have_pair ? dx * (previous[1][0] - previous[0][0]) +
+		// Until gravity is trustworthy, retain the last orientation; only the
+		// first acquisition starts from an upright assumption.
+		int direction = (have_pair || have_orientation) ? dx * (previous[1][0] - previous[0][0]) +
 			dy * (previous[1][1] - previous[0][1]) : dx;
 		if (gravity_valid && !orientation_resolved)
 		{
@@ -221,6 +252,7 @@ struct wiimote_ir_state
 			previous[1][axis] = point[second][axis];
 		}
 		have_pair = true;
+		have_orientation = true;
 
 		return calculate_position(x, y);
 	}

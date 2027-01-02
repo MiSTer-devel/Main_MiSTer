@@ -19,6 +19,7 @@ static struct
 	wiimote_filter filter;
 	double target[2];
 	struct input_absinfo bounds[2];
+	uint64_t gravity_poll_time;
 } wiimote_aim[NUMDEV];
 
 static uint64_t wiimote_input_time()
@@ -44,6 +45,7 @@ void wiimote_input_reset()
 	{
 		wiimote_ir[i].reset();
 		wiimote_aim[i].filter.reset();
+		wiimote_aim[i].gravity_poll_time = 0;
 	}
 }
 
@@ -80,12 +82,14 @@ bool wiimote_input_get_acceleration(const char *uniq, int axes[3])
 static void wiimote_input_read_gravity(int idx)
 {
 	wiimote_ir_state &ir = wiimote_ir[idx];
+	wiimote_aim[idx].gravity_poll_time = wiimote_input_time();
 	ir.gravity_valid = false;
 	int axes[3];
 	// Query the current kernel state, preserving native signs. The IR layer
 	// maps Linux (X,Y,Z) to (Z,X); acceleration never enters joystick mapping.
 	if (wiimote_input_get_acceleration(input[idx].mac, axes))
-		ir.set_gravity(axes[0], axes[1], axes[2]);
+		ir.set_gravity(axes[0], axes[1], axes[2], wiimote_aim[idx].gravity_poll_time);
+	else ir.clear_gravity();
 }
 
 bool wiimote_input_active(int idx)
@@ -130,6 +134,7 @@ void wiimote_input_init(int idx)
 		ioctl(pool[idx].fd, EVIOCGABS(ABS_HAT0Y), &y) < 0 || y.maximum != 767) return;
 	wiimote_ir[idx].active = true;
 	wiimote_aim[idx].filter.reset();
+	wiimote_aim[idx].gravity_poll_time = 0;
 	input[idx].lightgun = 1;
 	wiimote_ir_read(idx);
 }
@@ -266,10 +271,34 @@ void wiimote_input_process(int idx, int dev, struct input_event ev, wiimote_inpu
 
 void wiimote_input_poll(wiimote_input_callback callback)
 {
+	uint64_t gravity_now = wiimote_input_time();
 	// Refresh visible anchors even for steady IR positions: evdev suppresses
 	// identical coordinate events, but the cached pair is still valid.
 	for (int i = 0; i < NUMDEV; i++)
 	{
+		auto &ir = wiimote_ir[i];
+		// Steady IR may stop producing events. Finish gravity confirmation
+		// independently, without consuming a partially received IR frame.
+		if (ir.active && ir.have_pair && !ir.orientation_resolved && !ir.changed &&
+			gravity_now >= wiimote_aim[i].gravity_poll_time && gravity_now - wiimote_aim[i].gravity_poll_time >= 8000)
+		{
+			wiimote_input_read_gravity(i);
+			if (ir.gravity_valid)
+			{
+				int old_dx = ir.previous[1][0] - ir.previous[0][0];
+				int old_dy = ir.previous[1][1] - ir.previous[0][1];
+				ir.changed = true;
+				int x, y;
+				if (ir.report(x, y) && (old_dx != ir.previous[1][0] - ir.previous[0][0] ||
+					old_dy != ir.previous[1][1] - ir.previous[0][1]))
+				{
+					struct input_event ev = {};
+					int dev = input[i].bind >= 0 ? input[i].bind : i;
+					// Update the corrected aim, but do not invent an F10 sample.
+					wiimote_input_send(i, dev, ev, ir, x, y, false, callback);
+				}
+			}
+		}
 		if (!cfg.wiimote_filter || user_io_osd_is_visible() || !wiimote_ir[i].active || !wiimote_ir[i].have_pair)
 			wiimote_aim[i].filter.reset();
 		if (wiimote_ir[i].active && wiimote_ir[i].have_pair)
