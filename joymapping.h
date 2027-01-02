@@ -81,6 +81,7 @@ typedef struct
 	uint8_t  osd_combo;
 	uint32_t osd_hold_timer;
 	uint32_t osd_hold_release_at;
+	bool     osd_only;
 
 	uint8_t  has_mmap;
 	uint8_t  gcdb_mmap;
