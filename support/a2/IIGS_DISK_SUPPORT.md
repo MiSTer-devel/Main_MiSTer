@@ -88,7 +88,7 @@ enum DiskClass {
     DC_UNKNOWN,
     DC_HDD,        // raw ProDOS blocks, any size (typically > 800K)
     DC_FLOPPY_525, // 140K logical (143360) or NIB (232960) or WOZ type 1
-    DC_FLOPPY_35,  // 800K logical (819200) or WOZ type 2
+    DC_FLOPPY_35,  // 400K (409600) or 800K (819200) logical, or WOZ type 2
 };
 ```
 
@@ -97,15 +97,16 @@ enum DiskClass {
 |---|---|
 | 5.25″ logical (35×16×256) | 143,360 |
 | 5.25″ NIB (35×6656) | 232,960 |
-| 3.5″ logical (1600×512) | 819,200 |
+| 3.5″ single-sided logical (800×512) | 409,600 |
+| 3.5″ double-sided logical (1600×512) | 819,200 |
 | Hard disk | any 512-multiple, usually > 819,200 |
 
 ### Classification rule
 Probe by **content first** (magic/structure), fall back to extension+size only for bare images.
 1. **WOZ** (`magic "WOZ1"/"WOZ2"`): read INFO `disk type` byte → 1 ⇒ `DC_FLOPPY_525`, 2 ⇒ `DC_FLOPPY_35`.
-2. **2MG** (`magic "2IMG"`): parse header (§5.1). `image format` 2 (NIB) ⇒ 525. Otherwise use payload size: 143360 ⇒ 525, 819200 ⇒ 35, else ⇒ HDD.
+2. **2MG** (`magic "2IMG"`): parse header (§5.1). `image format` 2 (NIB) ⇒ 525. Otherwise use payload size: 143360 ⇒ 525, 409600 or 819200 ⇒ 35, else ⇒ HDD.
 3. **DC42** (`probeDC42()` content match, §5.2 — *not* by extension): use `dataSize`: 819200 ⇒ 35, 409600 ⇒ 35 (400K), else HDD.
-4. **Bare by size/ext** (raw, no header): `.nib` ⇒ 525; 143360 (`.dsk/.do/.po`) ⇒ 525; 819200 (`.po`) ⇒ 35; `.hdv` or other ⇒ HDD.
+4. **Bare by size/ext** (raw, no header): `.nib` ⇒ 525; 143360 (`.dsk/.do/.po`) ⇒ 525; 409600 or 819200 (`.po/.dsk`) ⇒ 35; `.hdv` or other ⇒ HDD.
 
 **The one genuine ambiguity:** a ProDOS hard-disk volume that is *exactly* 819,200 bytes is
 indistinguishable from a 3.5″ floppy by size. Rule: **819,200 ⇒ `DC_FLOPPY_35`** (real HDD
