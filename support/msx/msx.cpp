@@ -17,6 +17,7 @@
 //   0x71 write: generation that is mounted
 //   0x72:       hello, before the first file is loaded: the core then waits for the ack of
 //               every generation before it starts the machine
+//   0x73 read: SM-X DDR3 mailbox protocol v1 (0x534D)
 
 #include <stdio.h>
 #include <string.h>
@@ -28,10 +29,12 @@
 #include "../../file_io.h"
 #include "../../hardware.h"
 #include "msx.h"
+#include "msx_smx.h"
 
 #define MSX_NV_INFO 0x70
 #define MSX_NV_ACK  0x71
 #define MSX_NV_HELLO 0x72
+#define MSX_SMX_INFO 0x73
 #define NV_MAGIC    0x4E56
 #define NV_OWNERS   3
 #define NV_ID       32
@@ -135,10 +138,15 @@ void msx_init()
 	poll_timer = 0;
 	have_gen = 0;
 	spi_uio_cmd(MSX_NV_HELLO);
+	spi_uio_cmd_cont(MSX_SMX_INFO);
+	const uint16_t smx = spi_w(0);
+	DisableIO();
+	if (smx == 0x534D) msx_smx_start();
 }
 
 void msx_poll()
 {
+	msx_smx_poll();
 	if (poll_timer && !CheckTimer(poll_timer)) return;
 	poll_timer = GetTimer(100);
 
